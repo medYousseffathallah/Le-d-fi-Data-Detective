@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Musée des réussites de l'Humanité (2006–2046) — Jeu de démonstration Data Detective</title>
+    <meta
+      name="description"
+      content="Jeu de démonstration fictif pour le défi BGH « Data Detective » : vérifier, rejouer et tracer les indicateurs du Musée des réussites de l'Humanité (2006–2046)."
+    />
+    <meta name="color-scheme" content="light" />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Serif:ital,wght@0,400;0,500;0,600;1,400&family=JetBrains+Mono:wght@400;500&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
+      media="print"
+      onload="this.media='all'"
+    />
+    <link rel="stylesheet" href="/styles.css" />
+    <script type="module" src="/js/museum-app.js"></script>
+  </head>
+  <body>
+    <a class="skip-link" href="#main">Aller au contenu principal</a>
+
+    <div class="demo-banner" role="note" data-testid="demo-banner">
+      <div class="shell demo-banner__inner">
+        <strong>Jeu de démonstration — Musée des réussites de l'Humanité (2006–2046)</strong>
+        <span>
+          Données fictives créées pour le défi BGH « Data Detective » de la Nuit de l'Info 2026. Aucun chiffre ne
+          décrit une réalité.
+        </span>
+      </div>
+    </div>
+
+    <header class="site-header">
+      <div class="shell site-header__inner">
+        <div class="brand">
+          <svg class="brand__mark" viewBox="0 0 48 48" aria-hidden="true" focusable="false">
+            <path d="M6 18 24 7l18 11v3H6z" fill="currentColor" />
+            <rect x="10" y="23" width="4" height="15" rx="1" fill="currentColor" />
+            <rect x="18" y="23" width="4" height="15" rx="1" fill="currentColor" />
+            <rect x="26" y="23" width="4" height="15" rx="1" fill="currentColor" />
+            <rect x="34" y="23" width="4" height="15" rx="1" fill="currentColor" opacity=".35" />
+            <rect x="6" y="40" width="36" height="3" rx="1" fill="currentColor" />
+          </svg>
+          <div>
+            <h1 class="brand__title" data-testid="museum-title">
+              Musée des réussites de l'Humanité <span class="brand__period">2006–2046</span>
+            </h1>
+            <p class="brand__subtitle">Indicateurs de la collection, vérifiés par Data Detective</p>
+          </div>
+        </div>
+
+        <div class="service-status" data-testid="service-status" data-state="loading" aria-live="polite">
+          <span class="service-status__dot" aria-hidden="true"></span>
+          <span class="service-status__text">
+            <span class="service-status__label" data-testid="service-status-label">Microservice autonome : connexion…</span>
+            <span class="service-status__meta" data-testid="service-status-driver"></span>
+          </span>
+        </div>
+      </div>
+    </header>
+
+    <main id="main" class="shell" tabindex="-1">
+      <div class="app-alert" data-testid="app-alert" role="alert" hidden></div>
+
+      <section class="section" aria-labelledby="kpi-heading">
+        <div class="section__head">
+          <h2 id="kpi-heading" class="section__title">Indicateurs de la collection</h2>
+          <p class="section__lede">
+            Deux résultats affichés à l'entrée du musée. Chacun peut être contrôlé : origine du calcul, rejeu de
+            l'anomalie, puis décision tracée.
+          </p>
+        </div>
+
+        <div class="kpi-grid">
+          <article class="kpi-card kpi-card--primary" data-testid="kpi-primary" data-case-id="case-dup-arnm" data-kpi-id="kpi-beneficiaries-total" data-status="loading" aria-labelledby="kpi-primary-title">
+            <div class="kpi-card__top">
+              <h3 id="kpi-primary-title" class="kpi-card__title" data-testid="kpi-primary-title">Total des bénéficiaires estimés des réussites exposées</h3>
+              <span class="status-badge" data-testid="kpi-primary-status" data-status="loading">Chargement…</span>
+            </div>
+            <p class="kpi-card__scope" data-testid="kpi-primary-scope">Toutes les salles (2006–2046)</p>
+            <p class="kpi-card__value-line">
+              <output class="kpi-card__value" data-testid="kpi-primary-value" aria-live="polite">…</output>
+              <span class="kpi-card__unit" data-testid="kpi-primary-unit">millions de bénéficiaires estimés</span>
+            </p>
+            <div class="audit-summary" data-testid="kpi-primary-audit-summary" data-has-decision="false">
+              <p class="audit-summary__empty">Aucune décision enregistrée pour ce résultat.</p>
+            </div>
+            <div class="kpi-card__actions">
+              <button type="button" class="btn btn--primary" data-testid="open-detective-primary" data-case-id="case-dup-arnm">
+                Vérifier la fiabilité de ce résultat
+              </button>
+            </div>
+          </article>
+
+          <article class="kpi-card kpi-card--secondary" data-testid="kpi-climate" data-case-id="case-missing-geotherm" data-kpi-id="kpi-avg-impact-climat" data-status="loading" aria-labelledby="kpi-climate-title">
+            <div class="kpi-card__top">
+              <h3 id="kpi-climate-title" class="kpi-card__title" data-testid="kpi-climate-title">Impact moyen — Salle Climat & Énergie</h3>
+              <span class="status-badge" data-testid="kpi-climate-status" data-status="loading">Chargement…</span>
+            </div>
+            <p class="kpi-card__scope" data-testid="kpi-climate-scope">Climat & Énergie</p>
+            <p class="kpi-card__value-line">
+              <output class="kpi-card__value" data-testid="kpi-climate-value" aria-live="polite">…</output>
+              <span class="kpi-card__unit" data-testid="kpi-climate-unit">millions de bénéficiaires estimés (moyenne par réussite)</span>
+            </p>
+            <div class="audit-summary" data-testid="kpi-climate-audit-summary" data-has-decision="false">
+              <p class="audit-summary__empty">Aucune décision enregistrée pour ce résultat.</p>
+            </div>
+            <div class="kpi-card__actions">
+              <button type="button" class="btn btn--secondary" data-testid="open-detective-climate" data-case-id="case-missing-geotherm">
+                Vérifier la fiabilité
+              </button>
+            </div>
+          </article>
+        </div>
+      </section>
+
+      <section class="section" aria-labelledby="catalogue-heading" data-testid="catalogue">
+        <div class="section__head">
+          <h2 id="catalogue-heading" class="section__title">Catalogue des réussites et salles</h2>
+          <p class="section__lede">
+            Les fiches sources telles qu'importées, sans retouche. Une fiche écartée par un contrôle reste visible, avec
+            la mention du contrôle.
+          </p>
+        </div>
+
+        <div class="timeline" aria-hidden="true" data-testid="catalogue-timeline">
+          <div class="timeline__axis"></div>
+          <div class="timeline__marks"></div>
+          <div class="timeline__labels"><span>2006</span><span>2016</span><span>2026</span><span>2036</span><span>2046</span></div>
+        </div>
+
+        <div class="filters" role="group" aria-label="Filtrer par salle" data-testid="gallery-filters">
+          <button type="button" class="chip" aria-pressed="true" data-gallery="" data-testid="filter-all">Toutes les salles</button>
+          <button type="button" class="chip" aria-pressed="false" data-gallery="Santé & Vivant" data-testid="filter-sante">Santé & Vivant</button>
+          <button type="button" class="chip" aria-pressed="false" data-gallery="Climat & Énergie" data-testid="filter-climat">Climat & Énergie</button>
+          <button type="button" class="chip" aria-pressed="false" data-gallery="Savoirs & Culture" data-testid="filter-savoirs">Savoirs & Culture</button>
+          <button type="button" class="chip" aria-pressed="false" data-gallery="Biodiversité" data-testid="filter-biodiversite">Biodiversité</button>
+        </div>
+        <p class="catalogue__count" data-testid="catalogue-count" aria-live="polite"></p>
+
+        <ol class="catalogue" data-testid="catalogue-list">
+          <li class="catalogue__placeholder">Chargement des fiches sources…</li>
+        </ol>
+      </section>
+
+      <section class="section" aria-labelledby="audit-heading">
+        <div class="section__head section__head--row">
+          <div>
+            <h2 id="audit-heading" class="section__title">Journal d'audit</h2>
+            <p class="section__lede">
+              Toutes les décisions enregistrées par le microservice, tous résultats confondus, de la plus récente à la
+              plus ancienne. Le journal est relu depuis le stockage à chaque chargement.
+            </p>
+          </div>
+          <button type="button" class="btn btn--ghost" data-testid="refresh-app">Actualiser</button>
+        </div>
+        <div class="audit-log" data-testid="global-audit-log" data-count="0" aria-live="polite">
+          <p class="audit-log__empty">Chargement du journal…</p>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <div class="shell site-footer__inner">
+        <p>
+          Application de démonstration du défi BGH « Data Detective : peut-on faire confiance à ce résultat ? ».
+          Le contrôle est également disponible en
+          <a href="/widget/">widget embarquable</a> pour toute autre application.
+        </p>
+        <p class="site-footer__meta" data-testid="dataset-meta"></p>
+      </div>
+    </footer>
+  </body>
+</html>

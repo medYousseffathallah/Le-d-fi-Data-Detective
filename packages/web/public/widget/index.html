@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Widget Data Detective — intégration dans une autre application</title>
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <style>
+      body {
+        margin: 0;
+        background: #f6f7f9;
+        color: #121826;
+        font: 400 16px/1.55 "Plus Jakarta Sans", "Segoe UI", system-ui, -apple-system, Roboto, Arial, sans-serif;
+      }
+      main {
+        width: min(1080px, 100% - 32px);
+        margin: 32px auto 64px;
+        display: grid;
+        gap: 24px;
+      }
+      h1 {
+        font: 500 1.6rem/1.2 "IBM Plex Serif", Georgia, serif;
+        margin: 0;
+      }
+      p {
+        margin: 0;
+        color: #475569;
+      }
+      .grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+        gap: 20px;
+        align-items: start;
+      }
+      pre {
+        margin: 0;
+        padding: 16px;
+        overflow-x: auto;
+        background: #121826;
+        color: #e6ebf2;
+        border-radius: 10px;
+        font: 0.85rem/1.5 "JetBrains Mono", ui-monospace, Consolas, monospace;
+      }
+      .log {
+        font: 0.85rem/1.5 "JetBrains Mono", ui-monospace, Consolas, monospace;
+        color: #0f766e;
+      }
+      a {
+        color: #1d4ed8;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <div>
+        <h1>Widget Data Detective embarqué</h1>
+        <p>
+          Exemple d'intégration du contrôle Data Detective dans une application tierce, sans dépendance. Les deux
+          widgets ci-dessous interrogent le même microservice que <a href="/">l'application du musée</a> (jeu de
+          démonstration fictif).
+        </p>
+      </div>
+
+      <div class="grid">
+        <!-- 1. Intégration déclarative -->
+        <data-detective-badge id="declarative" case-id="case-dup-arnm" data-testid="widget-declarative"></data-detective-badge>
+        <!-- 2. Intégration programmatique -->
+        <div id="programmatic" data-testid="widget-programmatic"></div>
+      </div>
+
+      <p class="log" data-testid="widget-event-log" aria-live="polite"></p>
+
+      <pre><code>&lt;script src="/widget/data-detective-widget.js"&gt;&lt;/script&gt;
+&lt;data-detective-badge service-url="http://127.0.0.1:4000" case-id="case-dup-arnm"&gt;&lt;/data-detective-badge&gt;
+
+&lt;script&gt;
+  DataDetectiveWidget.mount(document.querySelector("#programmatic"), {
+    serviceUrl: "http://127.0.0.1:4000",
+    caseId: "case-missing-geotherm",
+    onDecision: ({ caseId, deduplicated, summary }) =&gt; console.log(caseId, deduplicated, summary.effectiveValue),
+  });
+&lt;/script&gt;</code></pre>
+    </main>
+
+    <script src="/widget/data-detective-widget.js"></script>
+    <script>
+      // Par défaut, même origine via le proxy /api/* ; `?serviceUrl=` pour viser directement le microservice.
+      const serviceUrl = new URLSearchParams(location.search).get("serviceUrl") || "";
+      document.querySelector("#declarative").setAttribute("service-url", serviceUrl);
+      const log = document.querySelector('[data-testid="widget-event-log"]');
+      DataDetectiveWidget.mount(document.querySelector("#programmatic"), {
+        serviceUrl,
+        caseId: "case-missing-geotherm",
+        onDecision: ({ caseId, deduplicated, summary }) => {
+          log.textContent = `onDecision : ${caseId} · ${deduplicated ? "doublon évité" : "nouvelle décision"} · statut ${summary?.effectiveStatus ?? "?"}`;
+        },
+      });
+    </script>
+  </body>
+</html>

@@ -1,0 +1,530 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Data Detective — microservice BGH",
+    "version": "1.0.0",
+    "summary": "Preuve de calcul, isolation d'anomalie, rejeu sans mutation des sources et décisions persistées.",
+    "description": "Microservice autonome du défi BGH « Data Detective : peut-on faire confiance à ce résultat ? ». Le jeu de démonstration par défaut est le Musée des réussites de l'Humanité (2006–2046), explicitement identifié comme jeu de démonstration (`isDemoDataset: true`). Toutes les erreurs suivent le format `{ error: { code, message, details? } }`.",
+    "license": { "name": "MIT", "identifier": "MIT" }
+  },
+  "servers": [{ "url": "http://127.0.0.1:4000", "description": "Service autonome local (défaut)" }],
+  "tags": [
+    { "name": "Système", "description": "Santé et documentation du service." },
+    { "name": "Cas", "description": "Indicateurs suspects, preuves de calcul et rejeu." },
+    { "name": "Rejeu générique", "description": "Rejeu du moteur pur sur des données externes, sans écriture." },
+    { "name": "Décisions", "description": "Décisions du jury (accepter la correction ou signaler)." }
+  ],
+  "paths": {
+    "/api/v1/health": {
+      "get": {
+        "tags": ["Système"],
+        "operationId": "getHealth",
+        "summary": "État du service, du moteur, du stockage et du jeu de données.",
+        "responses": {
+          "200": { "description": "Service opérationnel.", "headers": { "X-Request-Id": { "$ref": "#/components/headers/XRequestId" } }, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Health" } } } },
+          "405": { "$ref": "#/components/responses/MethodNotAllowed" },
+          "500": { "$ref": "#/components/responses/InternalError" }
+        }
+      }
+    },
+    "/api/v1/cases": {
+      "get": {
+        "tags": ["Cas"],
+        "operationId": "listCases",
+        "summary": "Liste des cas avec valeur initiale, estimée corrigée, écart et statut effectif.",
+        "responses": {
+          "200": { "description": "Liste des cas.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CaseList" } } } },
+          "405": { "$ref": "#/components/responses/MethodNotAllowed" },
+          "500": { "$ref": "#/components/responses/InternalError" }
+        }
+      }
+    },
+    "/api/v1/cases/{caseId}/proof": {
+      "get": {
+        "tags": ["Cas"],
+        "operationId": "getCaseProof",
+        "summary": "Preuve de calcul initiale : règle, étapes, ventilation par salle et fiches sources.",
+        "description": "`case` fusionne la définition du cas et l'état courant du `CaseSummary` (valeurs, statut effectif, dernière décision, proofHash).",
+        "parameters": [{ "$ref": "#/components/parameters/CaseId" }],
+        "responses": {
+          "200": { "description": "Preuve de calcul.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Proof" } } } },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "405": { "$ref": "#/components/responses/MethodNotAllowed" },
+          "500": { "$ref": "#/components/responses/InternalError" }
+        }
+      }
+    },
+    "/api/v1/cases/{caseId}/replay": {
+      "post": {
+        "tags": ["Cas"],
+        "operationId": "replayCase",
+        "summary": "Isole l'anomalie et recalcule le résultat estimé corrigé (sources jamais mutées).",
+        "parameters": [{ "$ref": "#/components/parameters/CaseId" }],
+        "requestBody": { "required": false, "description": "Corps vide ou objet JSON `{}`.", "content": { "application/json": { "schema": { "type": "object" } } } },
+        "responses": {
+          "200": { "description": "Résultat du rejeu.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Replay" } } } },
+          "400": { "$ref": "#/components/responses/InvalidJson" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "405": { "$ref": "#/components/responses/MethodNotAllowed" },
+          "413": { "$ref": "#/components/responses/PayloadTooLarge" },
+          "415": { "$ref": "#/components/responses/UnsupportedMediaType" },
+          "422": { "$ref": "#/components/responses/ValidationError" },
+          "500": { "$ref": "#/components/responses/InternalError" }
+        }
+      }
+    },
+    "/api/v1/replay/custom": {
+      "post": {
+        "tags": ["Rejeu générique"],
+        "operationId": "replayCustom",
+        "summary": "Exécute le moteur pur sur des données externes, sans aucune écriture en base.",
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CustomReplayInput" } } } },
+        "responses": {
+          "200": { "description": "Résultat du rejeu générique.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CustomReplay" } } } },
+          "400": { "$ref": "#/components/responses/InvalidJson" },
+          "405": { "$ref": "#/components/responses/MethodNotAllowed" },
+          "413": { "$ref": "#/components/responses/PayloadTooLarge" },
+          "415": { "$ref": "#/components/responses/UnsupportedMediaType" },
+          "422": { "$ref": "#/components/responses/ValidationError" },
+          "500": { "$ref": "#/components/responses/InternalError" }
+        }
+      }
+    },
+    "/api/v1/cases/{caseId}/decisions": {
+      "get": {
+        "tags": ["Décisions"],
+        "operationId": "listCaseDecisions",
+        "summary": "Historique des décisions d'un cas (du plus récent au plus ancien).",
+        "parameters": [{ "$ref": "#/components/parameters/CaseId" }],
+        "responses": {
+          "200": { "description": "Historique du cas.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CaseDecisionList" } } } },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "405": { "$ref": "#/components/responses/MethodNotAllowed" },
+          "500": { "$ref": "#/components/responses/InternalError" }
+        }
+      },
+      "post": {
+        "tags": ["Décisions"],
+        "operationId": "createDecision",
+        "summary": "Enregistre une décision (accepter la correction ou signaler) avec idempotence.",
+        "description": "Clé explicite (`Idempotency-Key`, prioritaire sur `body.idempotencyKey`) : même clé + même contenu → `200` dédupliqué ; même clé + contenu différent → `409 IDEMPOTENCY_CONFLICT`. Sans clé : si la dernière décision du cas a le même `(decision, motif normalisé, auteur normalisé)` → `200` dédupliqué.",
+        "parameters": [
+          { "$ref": "#/components/parameters/CaseId" },
+          { "name": "Idempotency-Key", "in": "header", "required": false, "schema": { "type": "string", "minLength": 1, "maxLength": 255 } }
+        ],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/DecisionInput" } } } },
+        "responses": {
+          "201": {
+            "description": "Nouvelle décision enregistrée.",
+            "headers": { "Location": { "description": "URL de la décision créée.", "schema": { "type": "string" } } },
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/DecisionResult" } } }
+          },
+          "200": {
+            "description": "Décision dédupliquée (aucun doublon écrit).",
+            "headers": {
+              "Idempotent-Replayed": { "description": "Toujours `true`.", "schema": { "type": "string", "const": "true" } },
+              "Content-Location": { "description": "URL de la décision existante.", "schema": { "type": "string" } }
+            },
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/DecisionResult" } } }
+          },
+          "400": { "$ref": "#/components/responses/InvalidJson" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "405": { "$ref": "#/components/responses/MethodNotAllowed" },
+          "409": { "$ref": "#/components/responses/IdempotencyConflict" },
+          "413": { "$ref": "#/components/responses/PayloadTooLarge" },
+          "415": { "$ref": "#/components/responses/UnsupportedMediaType" },
+          "422": { "$ref": "#/components/responses/ValidationError" },
+          "500": { "$ref": "#/components/responses/InternalError" }
+        }
+      }
+    },
+    "/api/v1/decisions": {
+      "get": {
+        "tags": ["Décisions"],
+        "operationId": "listDecisions",
+        "summary": "Toutes les décisions (du plus récent au plus ancien), filtrables par cas.",
+        "parameters": [{ "name": "caseId", "in": "query", "required": false, "schema": { "type": "string" } }],
+        "responses": {
+          "200": { "description": "Décisions.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/DecisionList" } } } },
+          "405": { "$ref": "#/components/responses/MethodNotAllowed" },
+          "500": { "$ref": "#/components/responses/InternalError" }
+        }
+      }
+    },
+    "/api/v1/decisions/{decisionId}": {
+      "get": {
+        "tags": ["Décisions"],
+        "operationId": "getDecision",
+        "summary": "Une décision (cible de l'en-tête `Location`).",
+        "parameters": [{ "name": "decisionId", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": {
+          "200": { "description": "Décision.", "content": { "application/json": { "schema": { "type": "object", "required": ["decision"], "properties": { "decision": { "$ref": "#/components/schemas/Decision" } } } } } },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "405": { "$ref": "#/components/responses/MethodNotAllowed" },
+          "500": { "$ref": "#/components/responses/InternalError" }
+        }
+      }
+    },
+    "/api/v1/openapi.json": {
+      "get": {
+        "tags": ["Système"],
+        "operationId": "getOpenapi",
+        "summary": "Cette spécification OpenAPI 3.1.",
+        "responses": {
+          "200": { "description": "Spécification OpenAPI.", "content": { "application/json": { "schema": { "type": "object" } } } },
+          "405": { "$ref": "#/components/responses/MethodNotAllowed" }
+        }
+      }
+    }
+  },
+  "components": {
+    "parameters": {
+      "CaseId": { "name": "caseId", "in": "path", "required": true, "schema": { "type": "string" }, "examples": { "doublon": { "value": "case-dup-arnm" }, "manquante": { "value": "case-missing-geotherm" } } }
+    },
+    "headers": {
+      "XRequestId": { "description": "Identifiant unique de la requête.", "schema": { "type": "string" } }
+    },
+    "responses": {
+      "InvalidJson": { "description": "`400 INVALID_JSON` — corps JSON illisible.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+      "NotFound": { "description": "`404 CASE_NOT_FOUND`, `DECISION_NOT_FOUND` ou `ROUTE_NOT_FOUND`.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+      "MethodNotAllowed": {
+        "description": "`405 METHOD_NOT_ALLOWED` — voir l'en-tête `Allow`.",
+        "headers": { "Allow": { "schema": { "type": "string" } } },
+        "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+      },
+      "IdempotencyConflict": { "description": "`409 IDEMPOTENCY_CONFLICT` — clé déjà utilisée avec un contenu différent.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+      "PayloadTooLarge": { "description": "`413 PAYLOAD_TOO_LARGE`.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+      "UnsupportedMediaType": { "description": "`415 UNSUPPORTED_MEDIA_TYPE` — JSON requis.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+      "ValidationError": { "description": "`422 VALIDATION_ERROR` — `details.field` désigne le champ fautif.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+      "InternalError": { "description": "`500 INTERNAL_ERROR`.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+    },
+    "schemas": {
+      "Error": {
+        "type": "object",
+        "required": ["error"],
+        "properties": {
+          "error": {
+            "type": "object",
+            "required": ["code", "message"],
+            "properties": {
+              "code": { "type": "string", "enum": ["INVALID_JSON", "CASE_NOT_FOUND", "DECISION_NOT_FOUND", "ROUTE_NOT_FOUND", "METHOD_NOT_ALLOWED", "IDEMPOTENCY_CONFLICT", "PAYLOAD_TOO_LARGE", "UNSUPPORTED_MEDIA_TYPE", "VALIDATION_ERROR", "INTERNAL_ERROR", "SERVICE_UNAVAILABLE"] },
+              "message": { "type": "string" },
+              "details": { "type": "object", "additionalProperties": true }
+            }
+          }
+        }
+      },
+      "Dataset": {
+        "type": "object",
+        "required": ["datasetId", "label", "isDemoDataset", "period", "sourceRevision"],
+        "properties": {
+          "datasetId": { "type": "string" },
+          "label": { "type": "string" },
+          "isDemoDataset": { "type": "boolean" },
+          "period": { "type": "string" },
+          "sourceRevision": { "type": "string" }
+        }
+      },
+      "Health": {
+        "type": "object",
+        "required": ["status", "service", "version", "engineVersion", "storageDriver", "adapter", "dataset", "timestamp"],
+        "properties": {
+          "status": { "type": "string", "const": "ok" },
+          "service": { "type": "string", "const": "data-detective-service" },
+          "version": { "type": "string" },
+          "engineVersion": { "type": "string" },
+          "storageDriver": { "type": "string", "enum": ["sqlite", "json"] },
+          "adapter": { "type": "object", "required": ["id", "version"], "properties": { "id": { "type": "string" }, "version": { "type": "string" } } },
+          "dataset": { "$ref": "#/components/schemas/Dataset" },
+          "timestamp": { "type": "string", "format": "date-time" }
+        }
+      },
+      "RuleType": { "type": "string", "enum": ["sum_deduplicate", "avg_exclude_missing", "sum_filter_range"] },
+      "Decision": {
+        "type": "object",
+        "required": ["decisionId", "caseId", "decision", "reason", "actor", "initialValue", "estimatedCorrectedValue", "delta", "proofHash", "idempotencyKey", "createdAt"],
+        "properties": {
+          "decisionId": { "type": "string" },
+          "caseId": { "type": "string" },
+          "decision": { "type": "string", "enum": ["accepted", "flagged"] },
+          "reason": { "type": "string" },
+          "actor": { "type": "string" },
+          "initialValue": { "type": "number" },
+          "estimatedCorrectedValue": { "type": "number" },
+          "delta": { "type": "number" },
+          "proofHash": { "type": "string" },
+          "idempotencyKey": { "type": ["string", "null"] },
+          "createdAt": { "type": "string", "format": "date-time" }
+        }
+      },
+      "CaseSummary": {
+        "type": "object",
+        "required": ["caseId", "kpiId", "title", "galleryScope", "unit", "unitLabel", "ruleType", "anomalyType", "anomalyLabel", "initialValue", "estimatedCorrectedValue", "delta", "deltaPercent", "percentBase", "effectiveValue", "effectiveStatus", "latestDecision", "decisionCount", "proofHash"],
+        "properties": {
+          "caseId": { "type": "string" },
+          "kpiId": { "type": ["string", "null"] },
+          "title": { "type": "string" },
+          "galleryScope": { "type": ["string", "null"] },
+          "unit": { "type": ["string", "null"] },
+          "unitLabel": { "type": ["string", "null"] },
+          "ruleType": { "$ref": "#/components/schemas/RuleType" },
+          "anomalyType": { "type": ["string", "null"] },
+          "anomalyLabel": { "type": ["string", "null"] },
+          "initialValue": { "type": "number" },
+          "estimatedCorrectedValue": { "type": "number" },
+          "delta": { "type": "number" },
+          "deltaPercent": { "type": ["number", "null"] },
+          "percentBase": { "type": "string", "const": "initial" },
+          "effectiveValue": { "type": "number" },
+          "effectiveStatus": { "type": "string", "enum": ["unreviewed", "accepted", "flagged"] },
+          "latestDecision": { "oneOf": [{ "$ref": "#/components/schemas/Decision" }, { "type": "null" }] },
+          "decisionCount": { "type": "integer", "minimum": 0 },
+          "proofHash": { "type": "string" }
+        }
+      },
+      "CaseList": {
+        "type": "object",
+        "required": ["dataset", "cases"],
+        "properties": {
+          "dataset": { "$ref": "#/components/schemas/Dataset" },
+          "cases": { "type": "array", "items": { "$ref": "#/components/schemas/CaseSummary" } }
+        }
+      },
+      "Rule": {
+        "type": "object",
+        "required": ["ruleType", "label", "description", "config"],
+        "properties": {
+          "ruleType": { "$ref": "#/components/schemas/RuleType" },
+          "label": { "type": "string" },
+          "description": { "type": "string" },
+          "config": { "type": "object", "additionalProperties": true }
+        }
+      },
+      "SourceRecord": {
+        "type": "object",
+        "description": "Fiche source immuable (champs du jeu de données ; ceux du jeu Musée sont listés).",
+        "additionalProperties": true,
+        "properties": {
+          "recordId": { "type": "string" },
+          "exhibitCode": { "type": "string" },
+          "title": { "type": "string" },
+          "gallery": { "type": "string" },
+          "year": { "type": "integer" },
+          "beneficiariesM": { "type": ["number", "null"] },
+          "sourceRef": { "type": "string" },
+          "importedFrom": { "type": "string" }
+        }
+      },
+      "Calculation": {
+        "type": "object",
+        "required": ["initialValue", "totalSourceRecords", "contributingRecordsCount", "distinctRecordsCount", "nullValueRecordsCount", "transparencyNote", "breakdownByGallery", "steps"],
+        "properties": {
+          "initialValue": { "type": "number" },
+          "estimatedCorrectedValue": { "type": "number" },
+          "unit": { "type": ["string", "null"] },
+          "totalSourceRecords": { "type": "integer" },
+          "scopeRecordsCount": { "type": "integer" },
+          "contributingRecordsCount": { "type": "integer" },
+          "distinctRecordsCount": { "type": "integer" },
+          "nullValueRecordsCount": { "type": "integer" },
+          "transparencyNote": { "type": "string" },
+          "distinctNumericNote": { "type": "string" },
+          "breakdownByGallery": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "gallery": { "type": "string" },
+                "inScope": { "type": "boolean" },
+                "recordsCount": { "type": "integer" },
+                "numericRecordsCount": { "type": "integer" },
+                "nullValueRecordsCount": { "type": "integer" },
+                "rawSum": { "type": "number" },
+                "correctedSum": { "type": "number" },
+                "excludedRecordIds": { "type": "array", "items": { "type": "string" } },
+                "recordIds": { "type": "array", "items": { "type": "string" } }
+              }
+            }
+          },
+          "steps": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "order": { "type": "integer" },
+                "label": { "type": "string" },
+                "detail": { "type": "string" },
+                "value": {}
+              }
+            }
+          }
+        }
+      },
+      "Proof": {
+        "type": "object",
+        "required": ["dataset", "case", "rule", "calculation", "sources", "proofHash"],
+        "properties": {
+          "dataset": { "$ref": "#/components/schemas/Dataset" },
+          "case": {
+            "description": "Définition du cas fusionnée avec l'état courant du `CaseSummary`.",
+            "allOf": [{ "$ref": "#/components/schemas/CaseSummary" }]
+          },
+          "rule": { "$ref": "#/components/schemas/Rule" },
+          "calculation": { "$ref": "#/components/schemas/Calculation" },
+          "sources": { "type": "array", "items": { "$ref": "#/components/schemas/SourceRecord" } },
+          "proofHash": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+        }
+      },
+      "Anomaly": {
+        "type": "object",
+        "required": ["type", "severity", "summary", "detectionRule", "faultyRecords", "affectedReferenceRecords"],
+        "properties": {
+          "type": { "type": "string" },
+          "severity": { "type": "string" },
+          "summary": { "type": "string" },
+          "detectionRule": { "type": "string" },
+          "faultyRecords": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["recordId", "issue", "reason"],
+              "properties": {
+                "recordId": { "type": "string" },
+                "issue": { "type": "string" },
+                "reason": { "type": "string" },
+                "duplicateOf": { "type": "string" },
+                "excludedValue": { "type": ["number", "null"] },
+                "record": { "$ref": "#/components/schemas/SourceRecord" }
+              }
+            }
+          },
+          "affectedReferenceRecords": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "recordId": { "type": "string" },
+                "role": { "type": "string" },
+                "note": { "type": "string" },
+                "value": { "type": ["number", "null"] },
+                "record": { "$ref": "#/components/schemas/SourceRecord" }
+              }
+            }
+          }
+        }
+      },
+      "Comparison": {
+        "type": "object",
+        "required": ["initialValue", "estimatedCorrectedValue", "delta", "deltaPercent", "percentBase", "unit", "initialRecordCount", "correctedRecordCount", "distinctNumericNote", "impactExplanation"],
+        "properties": {
+          "initialValue": { "type": "number" },
+          "estimatedCorrectedValue": { "type": "number" },
+          "delta": { "type": "number" },
+          "deltaPercent": { "type": ["number", "null"] },
+          "percentBase": { "type": "string", "const": "initial" },
+          "unit": { "type": ["string", "null"] },
+          "initialRecordCount": { "type": "integer" },
+          "correctedRecordCount": { "type": "integer" },
+          "distinctNumericNote": { "type": "string" },
+          "impactExplanation": { "type": "string" }
+        }
+      },
+      "Reproducibility": {
+        "type": "object",
+        "required": ["proofHash", "sourceRevision", "engineVersion"],
+        "properties": {
+          "proofHash": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+          "sourceRevision": { "type": ["string", "null"] },
+          "engineVersion": { "type": "string" }
+        }
+      },
+      "Replay": {
+        "type": "object",
+        "required": ["caseId", "replayedAt", "sourceDataPreserved", "rule", "anomaly", "comparison", "reproducibility"],
+        "properties": {
+          "caseId": { "type": "string" },
+          "replayedAt": { "type": "string", "format": "date-time" },
+          "sourceDataPreserved": { "type": "boolean", "const": true },
+          "rule": { "$ref": "#/components/schemas/Rule" },
+          "anomaly": { "$ref": "#/components/schemas/Anomaly" },
+          "comparison": { "$ref": "#/components/schemas/Comparison" },
+          "reproducibility": { "$ref": "#/components/schemas/Reproducibility" }
+        }
+      },
+      "CustomReplayInput": {
+        "type": "object",
+        "required": ["ruleType", "records"],
+        "additionalProperties": false,
+        "properties": {
+          "ruleType": { "$ref": "#/components/schemas/RuleType" },
+          "records": { "type": "array", "maxItems": 10000, "items": { "type": "object", "additionalProperties": true } },
+          "config": {
+            "type": "object",
+            "description": "Surcharge de la configuration par défaut de la règle.",
+            "properties": {
+              "valueField": { "type": "string" },
+              "recordIdField": { "type": "string" },
+              "uniqueKeyFields": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+              "galleryField": { "type": "string" },
+              "galleryFilter": { "type": ["string", "null"] },
+              "yearField": { "type": "string" },
+              "minYear": { "type": "integer" },
+              "maxYear": { "type": "integer" },
+              "unit": { "type": ["string", "null"] },
+              "entityLabelSingular": { "type": "string" },
+              "entityLabelPlural": { "type": "string" }
+            }
+          }
+        }
+      },
+      "CustomReplay": {
+        "type": "object",
+        "required": ["sourceDataPreserved", "rule", "anomaly", "comparison", "reproducibility"],
+        "properties": {
+          "sourceDataPreserved": { "type": "boolean", "const": true },
+          "rule": { "$ref": "#/components/schemas/Rule" },
+          "anomaly": { "$ref": "#/components/schemas/Anomaly" },
+          "comparison": { "$ref": "#/components/schemas/Comparison" },
+          "reproducibility": { "$ref": "#/components/schemas/Reproducibility" }
+        }
+      },
+      "DecisionInput": {
+        "type": "object",
+        "required": ["decision", "reason"],
+        "properties": {
+          "decision": { "type": "string", "enum": ["accepted", "flagged"] },
+          "reason": { "type": "string", "minLength": 5, "maxLength": 1000, "description": "Motif (espaces de bord retirés, 5 à 1000 caractères)." },
+          "actor": { "type": "string", "maxLength": 120, "default": "Jury BGH" },
+          "idempotencyKey": { "type": "string", "minLength": 1, "maxLength": 255, "description": "Ignoré si l'en-tête `Idempotency-Key` est présent." }
+        }
+      },
+      "DecisionResult": {
+        "type": "object",
+        "required": ["deduplicated", "decision", "case"],
+        "properties": {
+          "deduplicated": { "type": "boolean" },
+          "decision": { "$ref": "#/components/schemas/Decision" },
+          "case": { "$ref": "#/components/schemas/CaseSummary" }
+        }
+      },
+      "CaseDecisionList": {
+        "type": "object",
+        "required": ["caseId", "total", "latestDecision", "decisions"],
+        "properties": {
+          "caseId": { "type": "string" },
+          "total": { "type": "integer", "minimum": 0 },
+          "latestDecision": { "oneOf": [{ "$ref": "#/components/schemas/Decision" }, { "type": "null" }] },
+          "decisions": { "type": "array", "items": { "$ref": "#/components/schemas/Decision" } }
+        }
+      },
+      "DecisionList": {
+        "type": "object",
+        "required": ["total", "decisions"],
+        "properties": {
+          "total": { "type": "integer", "minimum": 0 },
+          "decisions": { "type": "array", "items": { "$ref": "#/components/schemas/Decision" } }
+        }
+      }
+    }
+  }
+}

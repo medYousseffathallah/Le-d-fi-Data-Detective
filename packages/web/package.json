@@ -1,0 +1,15 @@
+{
+  "name": "@data-detective/web",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Application de démonstration « Musée des réussites de l'Humanité (2006–2046) » et widget embarquable Data Detective (serveur statique + proxy /api, zéro dépendance).",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  }
+}

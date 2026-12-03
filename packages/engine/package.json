@@ -1,0 +1,21 @@
+{
+  "name": "@data-detective/engine",
+  "version": "1.0.0",
+  "description": "Moteur pur et déterministe de Data Detective : preuve de calcul, isolation d'anomalie et rejeu sans mutation des sources (zéro dépendance).",
+  "type": "module",
+  "private": true,
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "exports": {
+    ".": "./src/index.js",
+    "./adapters/museum-demo": "./src/datasets/museum-demo-adapter.js"
+  },
+  "files": [
+    "src"
+  ],
+  "scripts": {
+    "test": "node --test test/engine.test.js"
+  }
+}

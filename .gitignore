@@ -1,0 +1,20 @@
+# Runtime persistence & temporary data
+data/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.db
+*.tmp
+
+# Dependencies & logs
+node_modules/
+npm-debug.log*
+*.log
+
+# OS & editor artifacts
+.DS_Store
+Thumbs.db
+.env
+.env.local
+__pycache__/
+*.pyc

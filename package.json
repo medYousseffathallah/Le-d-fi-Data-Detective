@@ -1,0 +1,22 @@
+{
+  "name": "data-detective-bgh",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Défi BGH « Data Detective : peut-on faire confiance à ce résultat ? » — Nuit de l'Info 2026 (microservice autonome, jeu de démonstration Musée 2006–2046 et guide de branchement)",
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "start:service": "node --no-warnings=ExperimentalWarning packages/service/src/server.js",
+    "start:app": "node packages/web/server.js",
+    "dev": "node --no-warnings=ExperimentalWarning scripts/dev.js",
+    "test:engine": "node --test packages/engine/test/engine.test.js",
+    "test:service": "node --no-warnings=ExperimentalWarning --test packages/service/test/service.test.js",
+    "test": "npm run test:engine && npm run test:service",
+    "verify:e2e": "python scripts/verify-e2e-and-capture.py"
+  }
+}

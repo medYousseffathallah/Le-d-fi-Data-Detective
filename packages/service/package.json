@@ -1,0 +1,24 @@
+{
+  "name": "@data-detective/service",
+  "version": "1.0.0",
+  "description": "Microservice HTTP autonome de Data Detective : preuve de calcul, rejeu, décisions persistées (SQLite WAL ou JSON atomique) et idempotence — zéro dépendance externe.",
+  "type": "module",
+  "private": true,
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "exports": {
+    ".": "./src/app.js",
+    "./config": "./src/config.js",
+    "./store": "./src/store/index.js"
+  },
+  "files": [
+    "src",
+    "openapi.json"
+  ],
+  "scripts": {
+    "start": "node --no-warnings=ExperimentalWarning src/server.js",
+    "test": "node --no-warnings=ExperimentalWarning --test test/service.test.js"
+  }
+}
