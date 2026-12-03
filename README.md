@@ -173,6 +173,7 @@ curl -s -X POST http://127.0.0.1:4000/api/v1/replay/custom \
 
 - **Parcours jury pas-à-pas** : [docs/GUIDE_JURY.md](docs/GUIDE_JURY.md)
 - **Guide de branchement dans une autre application** : [docs/GUIDE_BRANCHEMENT.md](docs/GUIDE_BRANCHEMENT.md)
+- **Intégration au projet national Musée 2046** : [docs/INTEGRATION_MUSEE_2046.md](docs/INTEGRATION_MUSEE_2046.md)
 - **Architecture & contrat détaillé** : [docs/ARCHITECTURE_AND_CONTRACT.md](docs/ARCHITECTURE_AND_CONTRACT.md)
 
 | Étape | Capture |
