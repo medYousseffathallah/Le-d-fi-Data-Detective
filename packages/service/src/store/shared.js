@@ -34,6 +34,9 @@ export function assertDecisionEntry(entry) {
   if (entry.idempotencyKey !== undefined && entry.idempotencyKey !== null && typeof entry.idempotencyKey !== "string") {
     throw new TypeError("Entrée de décision invalide : « idempotencyKey » doit être une chaîne ou null.");
   }
+  if (entry.reviewId !== undefined && entry.reviewId !== null && (typeof entry.reviewId !== "string" || entry.reviewId === "")) {
+    throw new TypeError("Entrée de décision invalide : « reviewId » doit être une chaîne non vide ou null.");
+  }
 }
 
 /** Forme interne normalisée (camelCase, `idempotencyKey` null si absent). */
@@ -53,6 +56,7 @@ export function toStoredEntry(entry) {
     idempotencyKey: entry.idempotencyKey ?? null,
     requestHash: entry.requestHash,
     createdAt: entry.createdAt,
+    reviewId: entry.reviewId ?? null,
   };
 }
 
@@ -70,12 +74,62 @@ export function toPublicDecision(stored) {
     proofHash: stored.proofHash,
     idempotencyKey: stored.idempotencyKey ?? null,
     createdAt: stored.createdAt,
+    reviewId: stored.reviewId ?? null,
   };
 }
 
-/** Même triplet `(decision, normalizedReason, normalizedActor)`. */
-export function isSamePayload(a, b) {
-  return a.decision === b.decision && a.normalizedReason === b.normalizedReason && a.normalizedActor === b.normalizedActor;
+/**
+ * Même triplet `(decision, normalizedReason, normalizedActor)` portant sur la
+ * même revue (`reviewId`, null pour les cas d'adaptateur) et le même `proofHash`.
+ * Une décision identique prise sur une nouvelle revue (nouveau `proofHash`)
+ * n'est donc jamais avalée par la déduplication.
+ */
+export function isSamePayload(existing, next) {
+  return (
+    existing.decision === next.decision &&
+    existing.normalizedReason === next.normalizedReason &&
+    existing.normalizedActor === next.normalizedActor &&
+    (existing.reviewId ?? null) === (next.reviewId ?? null) &&
+    existing.proofHash === next.proofHash
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* Revues (instantanés de contrôle adressés par contenu)                */
+/* ------------------------------------------------------------------ */
+
+const REVIEW_STRING_FIELDS = ["reviewId", "caseId", "ruleType", "proofHash", "createdAt"];
+
+function isPlainObject(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+/** Vérifie qu'une entrée de revue est complète avant écriture. */
+export function assertReviewEntry(entry) {
+  if (!isPlainObject(entry)) throw new TypeError("L'entrée de revue doit être un objet.");
+  for (const field of REVIEW_STRING_FIELDS) {
+    if (typeof entry[field] !== "string" || entry[field] === "") {
+      throw new TypeError(`Entrée de revue invalide : « ${field} » doit être une chaîne non vide.`);
+    }
+  }
+  if (!isPlainObject(entry.snapshot)) throw new TypeError("Entrée de revue invalide : « snapshot » doit être un objet.");
+}
+
+/** Forme interne normalisée d'une revue (copie profonde de l'instantané). */
+export function toStoredReview(entry) {
+  return {
+    reviewId: entry.reviewId,
+    caseId: entry.caseId,
+    ruleType: entry.ruleType,
+    proofHash: entry.proofHash,
+    createdAt: entry.createdAt,
+    snapshot: structuredClone(entry.snapshot),
+  };
+}
+
+/** Forme renvoyée par les stockages : `{ reviewId, caseId, ruleType, proofHash, createdAt, snapshot }`. */
+export function toPublicReview(stored) {
+  return toStoredReview(stored);
 }
 
 export function idempotencyConflict(caseId, idempotencyKey) {

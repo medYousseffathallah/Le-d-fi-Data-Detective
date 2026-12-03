@@ -10,3 +10,4 @@ export { canonicalize, computeProofHash } from "./canonical.js";
 export { assertDataSourceAdapter, deepFreeze } from "./adapter.js";
 export { ANOMALY_TYPE_BY_RULE, DEFAULT_RULE_CONFIG, MAX_RECORDS, RULE_TYPES } from "./rules.js";
 export { computeProof, replayCase, replayCustom } from "./replay.js";
+export { replayRanking } from "./ranking.js";

@@ -70,7 +70,10 @@
   - `assertDataSourceAdapter(adapter)` : valide la conformité d'un adaptateur au démarrage (`id`, `version`, `getDatasetMetadata`, `listCases`, `getCaseSnapshot`).
   - `computeProof(caseSnapshot, datasetMeta)` : calcule la preuve initiale, la ventilation par salle, les étapes de calcul et le `proofHash` déterministe sur une copie (`structuredClone`) sans muter les sources.
   - `replayCase(caseSnapshot, datasetMeta, options?)` : isole l'anomalie et recalcule le résultat estimé sur une copie profonde sans jamais muter les sources.
-  - `replayCustom({ ruleType, records, config }, options?)` : rejeu générique pour données externes (`"sum_deduplicate"` | `"avg_exclude_missing"` | `"sum_filter_range"`).
+  - `replayCustom({ ruleType, records, config }, options?)` : rejeu générique pour données externes (`"sum_deduplicate"` | `"avg_exclude_missing"` | `"sum_filter_range"`). Avec `ruleType: "rank_dedupe_votes"`, délègue à `replayRanking` (entrée `{ ruleType, items, records, config? }`).
+  - `replayRanking({ ruleType: "rank_dedupe_votes", items, records, config? }, { caseId?, sourceRevision? })` : classement de pièces par votes avec déduplication `(peerId, exhibitId)` — voir §3 bis.
+- `RULE_TYPES` = `["sum_deduplicate", "avg_exclude_missing", "sum_filter_range", "rank_dedupe_votes"]` ; `ANOMALY_TYPE_BY_RULE.rank_dedupe_votes = "duplicate"`. `rank_dedupe_votes` a son propre contrat d'entrée : il n'est pas utilisable comme `caseDef.ruleType` d'un adaptateur (`422`, `details.field = "caseSnapshot.caseDef.ruleType"`).
+- `ENGINE_VERSION` reste `"1.0.0"` : l'ajout de la règle ne modifie aucun `proofHash` des cas existants.
 - Interface `DataSourceAdapter` (toutes les méthodes sont asynchrones, `getCaseSnapshot` renvoie des données `deepFreeze`) :
   ```js
   {
@@ -81,6 +84,29 @@
     getCaseSnapshot(caseId: string): Promise<{ caseDef, records, sourceRevision } | null>
   }
   ```
+
+### 3 bis. Règle `rank_dedupe_votes` (`packages/engine/src/ranking.js`)
+
+Entrée stricte (toute clé inconnue → `422 VALIDATION_ERROR`, `details.field` précis, ex. `records[2].voteId`) :
+
+| Champ | Contrainte |
+|---|---|
+| `ruleType` | `"rank_dedupe_votes"` |
+| `items` | tableau de 1 à 10 000 objets `{ id, title }` (chaînes non vides, `id` unique, aucun autre champ) |
+| `records` | tableau de 0 à 10 000 votes `{ voteId, exhibitId, peerId, at }` (chaînes non vides, `voteId` unique, `at` entier ≥ 0, aucun autre champ) — **vide autorisé** |
+| `config` | optionnel, `{ unit?: string }` (défaut `"votes"`) |
+
+`NaN`, `±Infinity`, `undefined` et objets non simples sont rejetés via `canonicalize`.
+
+Algorithme (sur copie `structuredClone`, indépendant de l'ordre d'entrée) :
+1. Tri des votes par `at` croissant puis `voteId` (ordre des points de code Unicode ; identique à `<` pour des identifiants ASCII).
+2. Votes dont `exhibitId` est absent de `items` → `ignoredRecords` (`issue: "unknown_item"`) ; ils ne comptent ni avant ni après.
+3. Déduplication sur `canonicalize([peerId, exhibitId])` (aucune collision de séparateur) : le premier vote est conservé (`affectedReferenceRecords`, `role: "canonical"`), les suivants vont dans `anomaly.faultyRecords` (`issue: "duplicate"`, `duplicateOf`, `excludedValue: 1`).
+4. `ranking.before` (tous les votes valides, doublons compris) et `ranking.after` (votes conservés) : une ligne `{ exhibitId, title, count, rank }` par pièce, tri `count DESC` puis `exhibitId ASC`, rang compétition (`1, 1, 3`). `ranking.changed` est vrai si un `count` ou un `rank` diffère.
+5. `comparison` : `initialValue` = votes valides, `estimatedCorrectedValue` = votes conservés, `delta`, `deltaPercent` (`null` si 0 vote valide), `percentBase: "initial"`, `unit`, `initialRecordCount`, `correctedRecordCount`, `impactExplanation`.
+6. `proofHash = SHA-256(canonicalize({ engineVersion, ruleType, caseId, config, items (triés par id), records (triés), result: { initialValue, estimatedCorrectedValue, faultyRecordIds (triés), before, after } }))` — `before`/`after` réduits à `{ exhibitId, count, rank }`, sans horodatage.
+
+Sortie : `{ sourceDataPreserved, rule, anomaly, ignoredRecords, ranking: { before, after, changed }, comparison, reproducibility: { proofHash, sourceRevision (défaut "votes-" + 16 hex), engineVersion } }`.
 
 ---
 
@@ -107,7 +133,7 @@ Le package exporte `createService({ adapter, storage, clock, corsOrigin })` (han
   }
 }
 ```
-Codes utilisés : `400 INVALID_JSON`, `404 CASE_NOT_FOUND`, `404 ROUTE_NOT_FOUND`, `405 METHOD_NOT_ALLOWED` (avec en-tête `Allow`), `409 IDEMPOTENCY_CONFLICT`, `413 PAYLOAD_TOO_LARGE`, `415 UNSUPPORTED_MEDIA_TYPE`, `422 VALIDATION_ERROR`, `500 INTERNAL_ERROR`.
+Codes utilisés : `400 INVALID_JSON`, `404 CASE_NOT_FOUND`, `404 DECISION_NOT_FOUND`, `404 REVIEW_NOT_FOUND`, `404 ROUTE_NOT_FOUND`, `405 METHOD_NOT_ALLOWED` (avec en-tête `Allow`), `409 IDEMPOTENCY_CONFLICT`, `413 PAYLOAD_TOO_LARGE`, `415 UNSUPPORTED_MEDIA_TYPE`, `422 VALIDATION_ERROR`, `500 INTERNAL_ERROR`, `501 NOT_IMPLEMENTED` (routes `/reviews*` avec un stockage injecté sans méthodes `review*`).
 
 ### Endpoints
 
@@ -151,6 +177,7 @@ Codes utilisés : `400 INVALID_JSON`, `404 CASE_NOT_FOUND`, `404 ROUTE_NOT_FOUND
 
 5. **`POST /api/v1/replay/custom`** → `200 OK` (ou `400` / `415` / `422`)
    Body JSON `{ ruleType, records, config }`. Exécute le moteur pur sur des données externes sans rien écrire en base et retourne `{ sourceDataPreserved: true, rule, anomaly, comparison, reproducibility }`.
+   Avec `ruleType: "rank_dedupe_votes"`, body `{ ruleType, items, records, config? }` et réponse `replayRanking` (§3 bis), toujours sans écriture.
 
 6. **`POST /api/v1/cases/:caseId/decisions`** → `201 Created` (nouvelle décision, avec en-tête `Location: /api/v1/decisions/:decisionId`) | `200 OK` (doublon dédupliqué, avec `deduplicated: true` et en-têtes `Idempotent-Replayed: true` + `Content-Location`) | `409 IDEMPOTENCY_CONFLICT` | `422 VALIDATION_ERROR` | `404 CASE_NOT_FOUND`
    - Header optionnel : `Idempotency-Key`
@@ -158,19 +185,48 @@ Codes utilisés : `400 INVALID_JSON`, `404 CASE_NOT_FOUND`, `404 ROUTE_NOT_FOUND
    - Réponse : `{ deduplicated, decision, case: CaseSummary }`
    - Déduplication / idempotence :
      1. Clé explicite (`Idempotency-Key` header ou `body.idempotencyKey`) : même `(caseId, idempotencyKey)` + même `(decision, normalizedReason, normalizedActor)` → `200 OK`, `deduplicated: true`, `Idempotent-Replayed: true` ; même clé avec payload différent → `409 IDEMPOTENCY_CONFLICT`.
-     2. Sans clé explicite : si la dernière décision enregistrée pour `caseId` a le même `(decision, normalizedReason, normalizedActor)` → `200 OK`, `deduplicated: true`, `Idempotent-Replayed: true` (évite tout doublon dans l'historique).
+     2. Sans clé explicite : si la dernière décision du même périmètre (`caseId` + `reviewId`, `null` ici) a le même `(decision, normalizedReason, normalizedActor)` **et** le même `proofHash` → `200 OK`, `deduplicated: true`, `Idempotent-Replayed: true` (évite tout doublon dans l'historique).
+   - Toute décision expose désormais `reviewId` (`null` pour les cas de l'adaptateur).
 
 7. **`GET /api/v1/cases/:caseId/decisions`** → `200 OK` (ou `404 CASE_NOT_FOUND`)
-   Retourne `{ caseId, total, latestDecision, decisions }` trié du plus récent au plus ancien.
+   Retourne `{ caseId, total, latestDecision, decisions }` trié du plus récent au plus ancien. Fonctionne aussi pour un cas client hors adaptateur (ex. `case-hof-ranking`) dès qu'il possède des revues ou des décisions en stockage.
 
 8. **`GET /api/v1/decisions`** → `200 OK`
-   Filtre optionnel `?caseId=...`. Retourne `{ total, decisions }` trié du plus récent au plus ancien.
+   Filtres optionnels `?caseId=...` et `?reviewId=...`. Retourne `{ total, decisions }` trié du plus récent au plus ancien.
 
 9. **`GET /api/v1/decisions/:decisionId`** → `200 OK` (ou `404 DECISION_NOT_FOUND`)
    Retourne `{ decision }`.
 
 10. **`GET /api/v1/openapi.json`** → `200 OK`
    Spécification OpenAPI 3.1 complète couvrant toutes les routes du routeur.
+
+### Revues par instantané (`rank_dedupe_votes`)
+
+Une **revue** est un instantané de contrôle `{ ruleType, items, records, config? }` envoyé par un client (ex. le Panthéon de Musée 2046, dont les votes ne vivent qu'en mémoire), rejoué par `replayRanking`, puis persisté avec son `proofHash`. Elle est **adressée par contenu** : `reviewId = "rev_" + proofHash.slice(0, 32)`. Les décisions du jury sont rattachées à `reviewId` + `proofHash`.
+
+11. **`POST /api/v1/reviews`** → `201 Created` (`Location: /api/v1/reviews/:reviewId`) | `200 OK` (instantané déjà connu, même dans un autre ordre : `Idempotent-Replayed: true` + `Content-Location`, revue inchangée avec son `createdAt` d'origine) | `400` / `413` / `415` / `422`
+   - Body : `{ caseId, ruleType: "rank_dedupe_votes", items, records, config? }` (limite `maxCustomReplayBytes`).
+   - `caseId` : 1 à 120 caractères ASCII imprimables, sans `/`, non blanc, et **distinct des cas de l'adaptateur** (sinon `422`, `details.field = "caseId"`, pour ne jamais mélanger revues et cas statiques).
+   - Réponse : `{ deduplicated, review: { reviewId, caseId, ruleType, proofHash, createdAt }, result, latestDecision, decisions }` (`result` = sortie de `replayRanking`).
+
+12. **`GET /api/v1/reviews/:reviewId`** → `200 OK` | `404 REVIEW_NOT_FOUND` | `500 INTERNAL_ERROR`
+   Relit la revue, **recalcule** `replayRanking` sur l'instantané stocké et vérifie que le `proofHash` recalculé est identique au `proofHash` stocké (sinon `500`, instantané altéré). Réponse : `{ review, snapshot, result, latestDecision, decisions }` (décisions de cette revue uniquement).
+
+13. **`POST /api/v1/reviews/:reviewId/decisions`** → `201 Created` (`Location: /api/v1/decisions/:decisionId`) | `200 OK` (`Idempotent-Replayed: true` + `Content-Location`) | `404 REVIEW_NOT_FOUND` | `409 IDEMPOTENCY_CONFLICT` | `422 VALIDATION_ERROR`
+   - Même body et mêmes règles de validation que §6 (`decision`, `reason` 5..1000, `actor?`, `Idempotency-Key`).
+   - La décision enregistre `reviewId`, `caseId`, `proofHash`, `initialValue`, `estimatedCorrectedValue`, `delta` de la revue.
+   - `Idempotency-Key` : portée `caseId` ; `requestHash` inclut `reviewId` (réutiliser une clé sur une autre revue → `409`).
+   - Sans clé : déduplication uniquement contre la dernière décision **de la même revue** avec même `proofHash` ; la même décision avec le même motif sur une **nouvelle** revue est enregistrée (`201`).
+   - Réponse : `{ deduplicated, decision, review, decisions }`.
+
+14. **`GET /api/v1/cases/:caseId/reviews/latest`** → `200 OK` | `404 REVIEW_NOT_FOUND`
+   Dernière revue **créée** pour le cas (`createdAt DESC`), avec le même payload que §12. Sert à restaurer preuve, avant/après et décision après un rechargement (`F5`).
+
+### Persistance
+
+- **SQLite** : table `reviews (review_id TEXT PRIMARY KEY, case_id, rule_type, payload_json, proof_hash, created_at)` + index `(case_id, created_at)` ; colonne `decisions.review_id` + index `idx_decisions_review (review_id, created_at)`. **Migration douce** au démarrage : `PRAGMA table_info(decisions)` puis `ALTER TABLE decisions ADD COLUMN review_id TEXT` si absente (les décisions existantes gardent `review_id = NULL`).
+- **JSON** : fichier `{ format: "data-detective-decisions", version: 2, decisions, reviews }` ; les fichiers v1 (sans `reviews` ni `reviewId`) sont lus tels quels puis réécrits en v2 à la prochaine écriture.
+- Stockage injecté : `createService` n'exige toujours que `recordDecision`, `listDecisions`, `getLatestDecision`, `countDecisions`, `getDriverName`, `close`. Les méthodes `recordReview`, `getReview`, `getLatestReview` ne sont vérifiées qu'à l'appel des routes `/reviews*` (`501 NOT_IMPLEMENTED` si absentes). `listDecisions({ caseId?, reviewId? })`, `getLatestDecision(caseId, { reviewId? })` et `countDecisions(caseId, { reviewId? })` acceptent le filtre de revue.
 
 ---
 

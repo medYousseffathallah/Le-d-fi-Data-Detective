@@ -1,6 +1,7 @@
 import { canonicalize, computeProofHash } from "./canonical.js";
 import { EngineValidationError } from "./errors.js";
-import { assertRuleType, evaluateRule } from "./rules.js";
+import { RANKING_RULE_TYPE, replayRanking } from "./ranking.js";
+import { assertRecordRuleType, assertRuleType, evaluateRule } from "./rules.js";
 import { ENGINE_VERSION } from "./version.js";
 
 function isObject(value) {
@@ -54,7 +55,7 @@ function evaluateSnapshot(caseSnapshot, datasetMeta) {
   if (typeof caseDef.caseId !== "string" || caseDef.caseId.trim() === "") {
     invalid("« caseDef.caseId » doit être une chaîne non vide.", "caseSnapshot.caseDef.caseId");
   }
-  assertRuleType(caseDef.ruleType, "caseSnapshot.caseDef.ruleType");
+  assertRecordRuleType(caseDef.ruleType, "caseSnapshot.caseDef.ruleType");
   if (caseDef.config !== undefined && !isObject(caseDef.config)) {
     invalid("« caseDef.config » doit être un objet.", "caseSnapshot.caseDef.config");
   }
@@ -124,11 +125,13 @@ const CUSTOM_INPUT_KEYS = new Set(["ruleType", "records", "config"]);
 /**
  * Rejeu générique sur des données externes `{ ruleType, records, config }`.
  * Validation stricte ; calcul sur copie ; aucune écriture.
+ * `ruleType: "rank_dedupe_votes"` délègue à `replayRanking` (`{ ruleType, items, records, config? }`).
  * `options.sourceRevision` (chaîne) identifie la révision des données si connue.
  * @returns {{ sourceDataPreserved, rule, anomaly, comparison, reproducibility }}
  */
 export function replayCustom(input, options = {}) {
   if (!isObject(input)) invalid("Le corps doit être un objet { ruleType, records, config }.", "body");
+  if (input.ruleType === RANKING_RULE_TYPE) return replayRanking(input, options);
   for (const key of Object.keys(input)) {
     if (!CUSTOM_INPUT_KEYS.has(key)) invalid(`Champ inconnu « ${key} ».`, key);
   }

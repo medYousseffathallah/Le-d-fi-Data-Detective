@@ -607,6 +607,10 @@ describe("service HTTP (SQLite)", () => {
       "/api/v1/decisions": ["get"],
       "/api/v1/decisions/{decisionId}": ["get"],
       "/api/v1/openapi.json": ["get"],
+      "/api/v1/reviews": ["post"],
+      "/api/v1/reviews/{reviewId}": ["get"],
+      "/api/v1/reviews/{reviewId}/decisions": ["post"],
+      "/api/v1/cases/{caseId}/reviews/latest": ["get"],
     };
     assert.deepEqual(Object.keys(res.body.paths).sort(), Object.keys(expected).sort());
     for (const [path, methods] of Object.entries(expected)) {
@@ -947,6 +951,422 @@ describe("point d'entrée autonome (server.js)", () => {
       } else {
         assert.ok(code !== null || signal !== null);
       }
+    }
+  });
+});
+
+/* ================================================================== */
+/* Revues par instantané (rank_dedupe_votes)                            */
+/* ================================================================== */
+
+const HOF_CASE = "case-hof-ranking";
+const HOF_ITEMS = [
+  { id: "black-hole", title: "La première image d'un trou noir" },
+  { id: "mrna", title: "Les vaccins à ARNm contre la Covid-19" },
+];
+const HOF_VOTES = [
+  { voteId: "v1", exhibitId: "black-hole", peerId: "peer-a", at: 1000 },
+  { voteId: "v2", exhibitId: "mrna", peerId: "peer-b", at: 2000 },
+  { voteId: "v2-doublon-1", exhibitId: "mrna", peerId: "peer-b", at: 3000 },
+];
+
+function reviewBody(overrides = {}) {
+  return { caseId: HOF_CASE, ruleType: "rank_dedupe_votes", items: HOF_ITEMS, records: HOF_VOTES, ...overrides };
+}
+
+for (const driver of ["sqlite", "json"]) {
+  describe(`revues /api/v1/reviews (${driver})`, () => {
+    let svc;
+    let dataPath;
+    let firstReview;
+    let firstDecision;
+    let secondReview;
+    before(async () => {
+      dataPath = join(makeTempDir(`dd-reviews-${driver}-`), driver === "sqlite" ? "decisions.sqlite" : "decisions.json");
+      svc = await startService({ driver, dataPath });
+    });
+    after(async () => {
+      await svc.stop();
+    });
+
+    test("POST /api/v1/reviews : 201 + Location, revue adressée par contenu", async () => {
+      const res = await api(svc.base, "/api/v1/reviews", { method: "POST", body: reviewBody() });
+      assert.equal(res.status, 201, JSON.stringify(res.body));
+      const { review, result } = res.body;
+      assert.equal(res.body.deduplicated, false);
+      assert.match(review.reviewId, /^rev_[0-9a-f]{32}$/);
+      assert.equal(review.reviewId, `rev_${review.proofHash.slice(0, 32)}`);
+      assert.equal(res.headers.get("location"), `/api/v1/reviews/${review.reviewId}`);
+      assert.deepEqual(Object.keys(review).sort(), ["caseId", "createdAt", "proofHash", "reviewId", "ruleType"]);
+      assert.equal(review.caseId, HOF_CASE);
+      assert.equal(review.ruleType, "rank_dedupe_votes");
+      assert.equal(result.reproducibility.proofHash, review.proofHash);
+      assert.deepEqual(
+        result.ranking.before.map((r) => [r.exhibitId, r.count, r.rank]),
+        [["mrna", 2, 1], ["black-hole", 1, 2]],
+      );
+      assert.deepEqual(
+        result.ranking.after.map((r) => [r.exhibitId, r.count, r.rank]),
+        [["black-hole", 1, 1], ["mrna", 1, 1]],
+      );
+      assert.equal(result.ranking.changed, true);
+      assert.deepEqual(result.anomaly.faultyRecords.map((f) => [f.recordId, f.duplicateOf]), [["v2-doublon-1", "v2"]]);
+      assert.equal(result.comparison.initialValue, 3);
+      assert.equal(result.comparison.estimatedCorrectedValue, 2);
+      assert.equal(result.comparison.delta, -1);
+      assert.equal(result.comparison.deltaPercent, -33.33);
+      assert.equal(res.body.latestDecision, null);
+      assert.deepEqual(res.body.decisions, []);
+      firstReview = review;
+    });
+
+    test("POST /api/v1/reviews : 200 idempotent pour le même instantané (ordre différent)", async () => {
+      const res = await api(svc.base, "/api/v1/reviews", {
+        method: "POST",
+        body: reviewBody({ items: [...HOF_ITEMS].reverse(), records: [...HOF_VOTES].reverse() }),
+      });
+      assert.equal(res.status, 200);
+      assert.equal(res.headers.get("idempotent-replayed"), "true");
+      assert.equal(res.headers.get("content-location"), `/api/v1/reviews/${firstReview.reviewId}`);
+      assert.equal(res.body.deduplicated, true);
+      assert.deepEqual(res.body.review, firstReview);
+    });
+
+    test("POST /api/v1/reviews : validation 422 / 400", async () => {
+      const cases = [
+        [reviewBody({ caseId: undefined }), "caseId"],
+        [reviewBody({ caseId: "" }), "caseId"],
+        [reviewBody({ caseId: "   " }), "caseId"],
+        [reviewBody({ caseId: "a/b" }), "caseId"],
+        [reviewBody({ caseId: "x".repeat(121) }), "caseId"],
+        [reviewBody({ caseId: "café" }), "caseId"],
+        [reviewBody({ caseId: 42 }), "caseId"],
+        [reviewBody({ caseId: "case-dup-arnm" }), "caseId"],
+        [reviewBody({ ruleType: "sum_deduplicate" }), "ruleType"],
+        [reviewBody({ items: [] }), "items"],
+        [reviewBody({ records: [HOF_VOTES[0], { ...HOF_VOTES[1], voteId: "v1" }] }), "records[1].voteId"],
+        [reviewBody({ records: [{ ...HOF_VOTES[0], at: -5 }] }), "records[0].at"],
+        [reviewBody({ config: { bogus: true } }), "config.bogus"],
+        [reviewBody({ extra: 1 }), "extra"],
+        [[1, 2], "body"],
+      ];
+      for (const [body, field] of cases) {
+        const res = await api(svc.base, "/api/v1/reviews", { method: "POST", body });
+        assertError(res, 422, "VALIDATION_ERROR");
+        assert.equal(res.body.error.details.field, field, JSON.stringify(body).slice(0, 80));
+      }
+      assert.equal((await api(svc.base, "/api/v1/reviews", { method: "POST", body: reviewBody({ caseId: "x".repeat(120) }) })).status, 201);
+      assertError(await api(svc.base, "/api/v1/reviews", { method: "POST", raw: "{", headers: { "Content-Type": "application/json" } }), 400, "INVALID_JSON");
+      assertError(await api(svc.base, "/api/v1/reviews"), 405, "METHOD_NOT_ALLOWED");
+    });
+
+    test("GET /api/v1/reviews/:reviewId : snapshot, résultat revérifié, 404", async () => {
+      const res = await api(svc.base, `/api/v1/reviews/${firstReview.reviewId}`);
+      assert.equal(res.status, 200);
+      assert.deepEqual(res.body.review, firstReview);
+      assert.deepEqual(res.body.snapshot, { ruleType: "rank_dedupe_votes", items: HOF_ITEMS, records: HOF_VOTES });
+      assert.equal(res.body.result.reproducibility.proofHash, firstReview.proofHash);
+      assert.equal(res.body.latestDecision, null);
+      assert.deepEqual(res.body.decisions, []);
+      assertError(await api(svc.base, "/api/v1/reviews/rev_inconnue"), 404, "REVIEW_NOT_FOUND");
+    });
+
+    test("POST /api/v1/reviews/:reviewId/decisions : 201, 200 idempotent, 409, 422, 404", async () => {
+      const path = `/api/v1/reviews/${firstReview.reviewId}/decisions`;
+      const body = { decision: "accepted", reason: "Doublon de vote confirmé par le jury.", actor: "Jury BGH" };
+      const created = await api(svc.base, path, { method: "POST", body, headers: { "Idempotency-Key": "hof-1" } });
+      assert.equal(created.status, 201, JSON.stringify(created.body));
+      const d = created.body.decision;
+      assert.equal(created.headers.get("location"), `/api/v1/decisions/${d.decisionId}`);
+      assert.equal(created.body.deduplicated, false);
+      assert.equal(d.caseId, HOF_CASE);
+      assert.equal(d.reviewId, firstReview.reviewId);
+      assert.equal(d.proofHash, firstReview.proofHash);
+      assert.deepEqual([d.initialValue, d.estimatedCorrectedValue, d.delta], [3, 2, -1]);
+      assert.deepEqual(created.body.review, firstReview);
+      assert.deepEqual(created.body.decisions, [d]);
+
+      const replayed = await api(svc.base, path, { method: "POST", body, headers: { "Idempotency-Key": "hof-1" } });
+      assert.equal(replayed.status, 200);
+      assert.equal(replayed.headers.get("idempotent-replayed"), "true");
+      assert.equal(replayed.headers.get("content-location"), `/api/v1/decisions/${d.decisionId}`);
+      assert.equal(replayed.body.decision.decisionId, d.decisionId);
+
+      const sameNoKey = await api(svc.base, path, { method: "POST", body: { ...body, reason: "  doublon de VOTE confirmé par le jury. " } });
+      assert.equal(sameNoKey.status, 200);
+      assert.equal(sameNoKey.body.deduplicated, true);
+
+      const conflict = await api(svc.base, path, {
+        method: "POST",
+        body: { ...body, decision: "flagged" },
+        headers: { "Idempotency-Key": "hof-1" },
+      });
+      assertError(conflict, 409, "IDEMPOTENCY_CONFLICT");
+      assertError(await api(svc.base, path, { method: "POST", body: { decision: "accepted", reason: "ok" } }), 422, "VALIDATION_ERROR");
+      assertError(await api(svc.base, path, { method: "POST", body: { decision: "maybe", reason: "Motif valide" } }), 422, "VALIDATION_ERROR");
+      assertError(
+        await api(svc.base, "/api/v1/reviews/rev_inconnue/decisions", { method: "POST", body }),
+        404,
+        "REVIEW_NOT_FOUND",
+      );
+      const located = await api(svc.base, `/api/v1/decisions/${d.decisionId}`);
+      assert.deepEqual(located.body.decision, d);
+      firstDecision = d;
+    });
+
+    test("même motif sur une nouvelle revue (nouveau proofHash) → 201", async () => {
+      const records = [...HOF_VOTES, { voteId: "v4", exhibitId: "black-hole", peerId: "peer-c", at: 4000 }];
+      const posted = await api(svc.base, "/api/v1/reviews", { method: "POST", body: reviewBody({ records }) });
+      assert.equal(posted.status, 201);
+      secondReview = posted.body.review;
+      assert.notEqual(secondReview.proofHash, firstReview.proofHash);
+      assert.equal(posted.body.latestDecision, null);
+
+      const body = { decision: "accepted", reason: "Doublon de vote confirmé par le jury.", actor: "Jury BGH" };
+      const res = await api(svc.base, `/api/v1/reviews/${secondReview.reviewId}/decisions`, { method: "POST", body });
+      assert.equal(res.status, 201, JSON.stringify(res.body));
+      assert.equal(res.body.decision.reviewId, secondReview.reviewId);
+      assert.equal(res.body.decision.proofHash, secondReview.proofHash);
+      assert.notEqual(res.body.decision.decisionId, firstDecision.decisionId);
+      // Même clé d'idempotence réutilisée sur une autre revue → conflit.
+      assertError(
+        await api(svc.base, `/api/v1/reviews/${secondReview.reviewId}/decisions`, {
+          method: "POST",
+          body,
+          headers: { "Idempotency-Key": "hof-1" },
+        }),
+        409,
+        "IDEMPOTENCY_CONFLICT",
+      );
+      // La première revue conserve son historique propre.
+      const first = await api(svc.base, `/api/v1/reviews/${firstReview.reviewId}`);
+      assert.deepEqual(first.body.decisions.map((x) => x.decisionId), [firstDecision.decisionId]);
+      assert.equal(first.body.latestDecision.decisionId, firstDecision.decisionId);
+    });
+
+    test("GET /api/v1/cases/:caseId/reviews/latest", async () => {
+      const res = await api(svc.base, `/api/v1/cases/${HOF_CASE}/reviews/latest`);
+      assert.equal(res.status, 200);
+      assert.deepEqual(res.body.review, secondReview);
+      assert.equal(res.body.snapshot.records.length, 4);
+      assert.equal(res.body.result.reproducibility.proofHash, secondReview.proofHash);
+      assert.equal(res.body.latestDecision.reviewId, secondReview.reviewId);
+      assert.equal(res.body.decisions.length, 1);
+      assertError(await api(svc.base, "/api/v1/cases/case-sans-revue/reviews/latest"), 404, "REVIEW_NOT_FOUND");
+      assertError(await api(svc.base, "/api/v1/cases/case-dup-arnm/reviews/latest"), 404, "REVIEW_NOT_FOUND");
+    });
+
+    test("GET /api/v1/cases/:caseId/decisions sur un cas client (hors adaptateur)", async () => {
+      const res = await api(svc.base, `/api/v1/cases/${HOF_CASE}/decisions`);
+      assert.equal(res.status, 200);
+      assert.equal(res.body.caseId, HOF_CASE);
+      assert.equal(res.body.total, 2);
+      assert.equal(res.body.latestDecision.reviewId, secondReview.reviewId);
+      const longCase = await api(svc.base, `/api/v1/cases/${"x".repeat(120)}/decisions`);
+      assert.equal(longCase.status, 200);
+      assert.equal(longCase.body.total, 0);
+      assertError(await api(svc.base, "/api/v1/cases/case-inconnu/decisions"), 404, "CASE_NOT_FOUND");
+      const filtered = await api(svc.base, `/api/v1/decisions?reviewId=${firstReview.reviewId}`);
+      assert.deepEqual(filtered.body.decisions.map((x) => x.decisionId), [firstDecision.decisionId]);
+      // Les cas d'adaptateur ne sont pas affectés.
+      const cases = await api(svc.base, "/api/v1/cases");
+      assert.deepEqual(cases.body.cases.map((c) => c.caseId).sort(), ["case-dup-arnm", "case-missing-geotherm"]);
+      assert.ok(cases.body.cases.every((c) => c.effectiveStatus === "unreviewed"));
+    });
+
+    test("les revues et décisions survivent à la fermeture / réouverture", async () => {
+      await svc.stop();
+      svc = await startService({ driver, dataPath });
+      const latest = await api(svc.base, `/api/v1/cases/${HOF_CASE}/reviews/latest`);
+      assert.equal(latest.status, 200);
+      assert.deepEqual(latest.body.review, secondReview);
+      assert.equal(latest.body.latestDecision.reason, "Doublon de vote confirmé par le jury.");
+      const again = await api(svc.base, "/api/v1/reviews", { method: "POST", body: reviewBody() });
+      assert.equal(again.status, 200);
+      assert.deepEqual(again.body.review, firstReview);
+      assert.equal(again.body.latestDecision.decisionId, firstDecision.decisionId);
+      const replayed = await api(svc.base, `/api/v1/reviews/${firstReview.reviewId}/decisions`, {
+        method: "POST",
+        body: { decision: "accepted", reason: "Doublon de vote confirmé par le jury.", actor: "Jury BGH" },
+        headers: { "Idempotency-Key": "hof-1" },
+      });
+      assert.equal(replayed.status, 200);
+      assert.equal(replayed.body.decision.decisionId, firstDecision.decisionId);
+      assert.equal((await api(svc.base, `/api/v1/cases/${HOF_CASE}/decisions`)).body.total, 2);
+    });
+  });
+}
+
+describe("revues : stockage et compatibilité", () => {
+  const LEGACY_DECISION = {
+    decisionId: "dec_legacy",
+    caseId: "case-dup-arnm",
+    decision: "accepted",
+    reason: "Décision antérieure à l'API des revues.",
+    normalizedReason: "décision antérieure à l'api des revues.",
+    actor: "Jury BGH",
+    normalizedActor: "jury bgh",
+    initialValue: 3400,
+    estimatedCorrectedValue: 2550,
+    delta: -850,
+    proofHash: "legacyhash",
+    idempotencyKey: null,
+    requestHash: "legacyrequest",
+    createdAt: "2026-12-01T10:00:00.000Z",
+  };
+
+  test("migration douce d'une base SQLite sans colonne review_id", async () => {
+    const { DatabaseSync } = await import("node:sqlite");
+    const dataPath = join(makeTempDir("dd-migrate-"), "legacy.sqlite");
+    const legacy = new DatabaseSync(dataPath);
+    legacy.exec(`CREATE TABLE decisions (
+      decision_id TEXT PRIMARY KEY, case_id TEXT NOT NULL, decision TEXT NOT NULL, reason TEXT NOT NULL,
+      normalized_reason TEXT NOT NULL, actor TEXT NOT NULL, normalized_actor TEXT NOT NULL,
+      initial_value REAL NOT NULL, estimated_corrected_value REAL NOT NULL, delta REAL NOT NULL,
+      proof_hash TEXT NOT NULL, idempotency_key TEXT, request_hash TEXT NOT NULL, created_at TEXT NOT NULL);
+      CREATE UNIQUE INDEX idx_decisions_case_idem ON decisions(case_id, idempotency_key) WHERE idempotency_key IS NOT NULL;
+      CREATE INDEX idx_decisions_case_created ON decisions(case_id, created_at);`);
+    const d = LEGACY_DECISION;
+    legacy
+      .prepare("INSERT INTO decisions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+      .run(d.decisionId, d.caseId, d.decision, d.reason, d.normalizedReason, d.actor, d.normalizedActor, d.initialValue, d.estimatedCorrectedValue, d.delta, d.proofHash, null, d.requestHash, d.createdAt);
+    legacy.close();
+
+    for (let pass = 0; pass < 2; pass += 1) {
+      const store = await createStore({ driver: "sqlite", dataPath });
+      try {
+        const columns = store.db.prepare("PRAGMA table_info(decisions)").all().map((c) => c.name);
+        assert.equal(columns.filter((c) => c === "review_id").length, 1);
+        const indexes = store.db.prepare("PRAGMA index_list(decisions)").all().map((i) => i.name);
+        assert.ok(indexes.includes("idx_decisions_review"));
+        const tables = store.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((t) => t.name);
+        assert.ok(tables.includes("reviews"));
+        const [legacyDecision] = store.listDecisions({ caseId: "case-dup-arnm" });
+        assert.equal(legacyDecision.decisionId, "dec_legacy");
+        assert.equal(legacyDecision.reviewId, null);
+      } finally {
+        store.close();
+      }
+    }
+
+    const svc = await startService({ driver: "sqlite", dataPath });
+    try {
+      const cases = await api(svc.base, "/api/v1/cases");
+      assert.equal(cases.body.cases.find((c) => c.caseId === "case-dup-arnm").effectiveStatus, "accepted");
+      const posted = await api(svc.base, "/api/v1/reviews", { method: "POST", body: reviewBody() });
+      assert.equal(posted.status, 201);
+    } finally {
+      await svc.stop();
+    }
+  });
+
+  test("fichier JSON v1 (sans reviews ni reviewId) toléré puis réécrit en v2", async () => {
+    const dataPath = join(makeTempDir("dd-json-v1-"), "decisions.json");
+    writeFileSync(dataPath, JSON.stringify({ format: "data-detective-decisions", version: 1, decisions: [LEGACY_DECISION] }), "utf8");
+    const store = await createStore({ driver: "json", dataPath });
+    try {
+      assert.equal(store.listDecisions()[0].reviewId, null);
+      assert.equal(store.getLatestReview(HOF_CASE), null);
+      const { deduplicated, review } = store.recordReview({
+        reviewId: "rev_x",
+        caseId: HOF_CASE,
+        ruleType: "rank_dedupe_votes",
+        proofHash: "h1",
+        createdAt: "2026-12-03T21:00:00.000Z",
+        snapshot: { ruleType: "rank_dedupe_votes", items: HOF_ITEMS, records: [] },
+      });
+      assert.equal(deduplicated, false);
+      assert.equal(review.reviewId, "rev_x");
+      assert.equal(store.recordReview({ ...review, createdAt: "2026-12-04T00:00:00.000Z" }).deduplicated, true);
+    } finally {
+      store.close();
+    }
+    const parsed = JSON.parse(readFileSync(dataPath, "utf8"));
+    assert.equal(parsed.version, 2);
+    assert.equal(parsed.decisions.length, 1);
+    assert.equal(parsed.reviews.length, 1);
+    assert.equal(parsed.reviews[0].createdAt, "2026-12-03T21:00:00.000Z");
+  });
+
+  test("isSamePayload exige le même reviewId et le même proofHash (SQLite et JSON)", async () => {
+    for (const driver of ["sqlite", "json"]) {
+      const store = await createStore({ driver, dataPath: join(makeTempDir(`dd-same-${driver}-`), `d.${driver}`) });
+      try {
+        const base = { ...LEGACY_DECISION, caseId: HOF_CASE, reviewId: "rev_a", proofHash: "ha" };
+        assert.equal(store.recordDecision(base).deduplicated, false);
+        assert.equal(store.recordDecision({ ...base, decisionId: "dec_2" }).deduplicated, true);
+        assert.equal(store.recordDecision({ ...base, decisionId: "dec_3", proofHash: "hb" }).deduplicated, false);
+        assert.equal(
+          store.recordDecision({ ...base, decisionId: "dec_4", reviewId: "rev_b", proofHash: "hc", createdAt: "2026-12-01T10:00:01.000Z" }).deduplicated,
+          false,
+        );
+        // Anti-doublon borné à la revue : rev_a a toujours la même dernière décision.
+        assert.equal(store.recordDecision({ ...base, decisionId: "dec_5", proofHash: "hb" }).deduplicated, true);
+        assert.equal(store.countDecisions(HOF_CASE), 3);
+        assert.equal(store.countDecisions(HOF_CASE, { reviewId: "rev_a" }), 2);
+        assert.equal(store.getLatestDecision(HOF_CASE, { reviewId: "rev_b" }).decisionId, "dec_4");
+        assert.deepEqual(store.listDecisions({ reviewId: "rev_b" }).map((x) => x.decisionId), ["dec_4"]);
+        assert.deepEqual(store.listDecisions({ caseId: HOF_CASE, reviewId: "rev_a" }).length, 2);
+        assert.throws(() => store.recordDecision({ ...base, decisionId: "dec_6", reviewId: "" }), TypeError);
+      } finally {
+        store.close();
+      }
+    }
+  });
+
+  test("instantané altéré en stockage → 500 INTERNAL_ERROR à la relecture", async () => {
+    const dataPath = join(makeTempDir("dd-tamper-"), "decisions.json");
+    const first = await startService({ driver: "json", dataPath });
+    let reviewId;
+    try {
+      reviewId = (await api(first.base, "/api/v1/reviews", { method: "POST", body: reviewBody() })).body.review.reviewId;
+    } finally {
+      await first.stop();
+    }
+    const parsed = JSON.parse(readFileSync(dataPath, "utf8"));
+    parsed.reviews[0].snapshot.records.pop();
+    writeFileSync(dataPath, JSON.stringify(parsed), "utf8");
+    const second = await startService({ driver: "json", dataPath });
+    try {
+      assertError(await api(second.base, `/api/v1/reviews/${reviewId}`), 500, "INTERNAL_ERROR");
+      assertError(await api(second.base, `/api/v1/cases/${HOF_CASE}/reviews/latest`), 500, "INTERNAL_ERROR");
+    } finally {
+      await second.stop();
+    }
+  });
+
+  test("un stockage externe sans méthodes review* reste accepté ; /reviews répond 501", async () => {
+    const dir = makeTempDir("dd-minimal-");
+    const inner = await createStore({ driver: "json", dataPath: join(dir, "d.json") });
+    const minimal = {
+      recordDecision: (e) => inner.recordDecision(e),
+      listDecisions: (f) => inner.listDecisions(f),
+      getLatestDecision: (c) => inner.getLatestDecision(c),
+      countDecisions: (c) => inner.countDecisions(c),
+      getDriverName: () => "minimal",
+      close: () => inner.close(),
+    };
+    const service = createService({ adapter: createMuseumDemoAdapter(), storage: minimal, clock: steppingClock(), onError: () => {} });
+    const server = createServer(service.handler);
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const base = `http://127.0.0.1:${server.address().port}`;
+    try {
+      assert.equal((await api(base, "/api/v1/cases")).status, 200);
+      assertError(await api(base, "/api/v1/reviews", { method: "POST", body: reviewBody() }), 501, "NOT_IMPLEMENTED");
+      assertError(await api(base, "/api/v1/reviews/rev_x"), 501, "NOT_IMPLEMENTED");
+      assertError(await api(base, `/api/v1/cases/${HOF_CASE}/reviews/latest`), 501, "NOT_IMPLEMENTED");
+      assertError(await api(base, `/api/v1/cases/${HOF_CASE}/decisions`), 404, "CASE_NOT_FOUND");
+      const created = await api(base, "/api/v1/cases/case-dup-arnm/decisions", {
+        method: "POST",
+        body: { decision: "accepted", reason: "Stockage minimal compatible." },
+      });
+      assert.equal(created.status, 201);
+    } finally {
+      await new Promise((resolve) => {
+        server.close(resolve);
+        server.closeAllConnections();
+      });
+      await service.close();
     }
   });
 });

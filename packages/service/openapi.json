@@ -12,7 +12,8 @@
     { "name": "Système", "description": "Santé et documentation du service." },
     { "name": "Cas", "description": "Indicateurs suspects, preuves de calcul et rejeu." },
     { "name": "Rejeu générique", "description": "Rejeu du moteur pur sur des données externes, sans écriture." },
-    { "name": "Décisions", "description": "Décisions du jury (accepter la correction ou signaler)." }
+    { "name": "Décisions", "description": "Décisions du jury (accepter la correction ou signaler)." },
+    { "name": "Revues", "description": "Instantanés de contrôle adressés par contenu (`rank_dedupe_votes`), persistés avec leurs décisions." }
   ],
   "paths": {
     "/api/v1/health": {
@@ -78,9 +79,10 @@
         "tags": ["Rejeu générique"],
         "operationId": "replayCustom",
         "summary": "Exécute le moteur pur sur des données externes, sans aucune écriture en base.",
-        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CustomReplayInput" } } } },
+        "description": "`ruleType: \"rank_dedupe_votes\"` attend `{ ruleType, items, records, config? }` (voir `RankingInput`) et renvoie un `RankingReplay` ; les autres règles attendent `{ ruleType, records, config? }`.",
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "oneOf": [{ "$ref": "#/components/schemas/CustomReplayInput" }, { "$ref": "#/components/schemas/RankingInput" }] } } } },
         "responses": {
-          "200": { "description": "Résultat du rejeu générique.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CustomReplay" } } } },
+          "200": { "description": "Résultat du rejeu générique.", "content": { "application/json": { "schema": { "oneOf": [{ "$ref": "#/components/schemas/CustomReplay" }, { "$ref": "#/components/schemas/RankingReplay" }] } } } },
           "400": { "$ref": "#/components/responses/InvalidJson" },
           "405": { "$ref": "#/components/responses/MethodNotAllowed" },
           "413": { "$ref": "#/components/responses/PayloadTooLarge" },
@@ -95,6 +97,7 @@
         "tags": ["Décisions"],
         "operationId": "listCaseDecisions",
         "summary": "Historique des décisions d'un cas (du plus récent au plus ancien).",
+        "description": "Cas de l'adaptateur, ou cas client (hors adaptateur) possédant des revues ou des décisions en stockage. Sinon `404 CASE_NOT_FOUND`. Les décisions liées à une revue portent un `reviewId`.",
         "parameters": [{ "$ref": "#/components/parameters/CaseId" }],
         "responses": {
           "200": { "description": "Historique du cas.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/CaseDecisionList" } } } },
@@ -142,8 +145,11 @@
       "get": {
         "tags": ["Décisions"],
         "operationId": "listDecisions",
-        "summary": "Toutes les décisions (du plus récent au plus ancien), filtrables par cas.",
-        "parameters": [{ "name": "caseId", "in": "query", "required": false, "schema": { "type": "string" } }],
+        "summary": "Toutes les décisions (du plus récent au plus ancien), filtrables par cas et par revue.",
+        "parameters": [
+          { "name": "caseId", "in": "query", "required": false, "schema": { "type": "string" } },
+          { "name": "reviewId", "in": "query", "required": false, "schema": { "type": "string" } }
+        ],
         "responses": {
           "200": { "description": "Décisions.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/DecisionList" } } } },
           "405": { "$ref": "#/components/responses/MethodNotAllowed" },
@@ -165,6 +171,105 @@
         }
       }
     },
+    "/api/v1/reviews": {
+      "post": {
+        "tags": ["Revues"],
+        "operationId": "createReview",
+        "summary": "Rejoue un classement par votes (`rank_dedupe_votes`) et persiste l'instantané contrôlé, adressé par contenu.",
+        "description": "`reviewId = \"rev_\" + proofHash[0..32]`. Le `proofHash` est indépendant de l'ordre des pièces et des votes : le même instantané (même dans un autre ordre) renvoie `200` + `Idempotent-Replayed: true` avec la revue existante (inchangée, `createdAt` d'origine). Un `caseId` déjà servi par l'adaptateur est refusé (`422`, `details.field = \"caseId\"`). Limite de corps : `maxCustomReplayBytes`.",
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ReviewInput" } } } },
+        "responses": {
+          "201": {
+            "description": "Nouvelle revue enregistrée.",
+            "headers": { "Location": { "description": "URL de la revue créée.", "schema": { "type": "string" } } },
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ReviewCreateResult" } } }
+          },
+          "200": {
+            "description": "Instantané déjà connu (aucune écriture).",
+            "headers": {
+              "Idempotent-Replayed": { "description": "Toujours `true`.", "schema": { "type": "string", "const": "true" } },
+              "Content-Location": { "description": "URL de la revue existante.", "schema": { "type": "string" } }
+            },
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ReviewCreateResult" } } }
+          },
+          "400": { "$ref": "#/components/responses/InvalidJson" },
+          "405": { "$ref": "#/components/responses/MethodNotAllowed" },
+          "413": { "$ref": "#/components/responses/PayloadTooLarge" },
+          "415": { "$ref": "#/components/responses/UnsupportedMediaType" },
+          "422": { "$ref": "#/components/responses/ValidationError" },
+          "500": { "$ref": "#/components/responses/InternalError" },
+          "501": { "$ref": "#/components/responses/NotImplemented" }
+        }
+      }
+    },
+    "/api/v1/reviews/{reviewId}": {
+      "get": {
+        "tags": ["Revues"],
+        "operationId": "getReview",
+        "summary": "Relit une revue, recalcule le classement sur l'instantané stocké et revérifie son `proofHash`.",
+        "description": "Une divergence entre le `proofHash` stocké et le `proofHash` recalculé (instantané altéré) renvoie `500 INTERNAL_ERROR`.",
+        "parameters": [{ "$ref": "#/components/parameters/ReviewId" }],
+        "responses": {
+          "200": { "description": "Revue complète.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ReviewDetail" } } } },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "405": { "$ref": "#/components/responses/MethodNotAllowed" },
+          "500": { "$ref": "#/components/responses/InternalError" },
+          "501": { "$ref": "#/components/responses/NotImplemented" }
+        }
+      }
+    },
+    "/api/v1/reviews/{reviewId}/decisions": {
+      "post": {
+        "tags": ["Revues"],
+        "operationId": "createReviewDecision",
+        "summary": "Enregistre une décision liée à une revue (`reviewId`, `proofHash`, valeurs initiale/corrigée/écart).",
+        "description": "Mêmes règles que `POST /api/v1/cases/{caseId}/decisions` : `Idempotency-Key` (portée : le cas ; même clé + contenu ou revue différents → `409`). Sans clé, déduplication (`200`) uniquement si la dernière décision de la **même revue** a le même `(decision, motif normalisé, auteur normalisé)` et le même `proofHash` ; une décision identique sur une nouvelle revue est enregistrée (`201`).",
+        "parameters": [
+          { "$ref": "#/components/parameters/ReviewId" },
+          { "name": "Idempotency-Key", "in": "header", "required": false, "schema": { "type": "string", "minLength": 1, "maxLength": 255 } }
+        ],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/DecisionInput" } } } },
+        "responses": {
+          "201": {
+            "description": "Nouvelle décision enregistrée.",
+            "headers": { "Location": { "description": "URL de la décision créée.", "schema": { "type": "string" } } },
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ReviewDecisionResult" } } }
+          },
+          "200": {
+            "description": "Décision dédupliquée (aucun doublon écrit).",
+            "headers": {
+              "Idempotent-Replayed": { "description": "Toujours `true`.", "schema": { "type": "string", "const": "true" } },
+              "Content-Location": { "description": "URL de la décision existante.", "schema": { "type": "string" } }
+            },
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ReviewDecisionResult" } } }
+          },
+          "400": { "$ref": "#/components/responses/InvalidJson" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "405": { "$ref": "#/components/responses/MethodNotAllowed" },
+          "409": { "$ref": "#/components/responses/IdempotencyConflict" },
+          "413": { "$ref": "#/components/responses/PayloadTooLarge" },
+          "415": { "$ref": "#/components/responses/UnsupportedMediaType" },
+          "422": { "$ref": "#/components/responses/ValidationError" },
+          "500": { "$ref": "#/components/responses/InternalError" },
+          "501": { "$ref": "#/components/responses/NotImplemented" }
+        }
+      }
+    },
+    "/api/v1/cases/{caseId}/reviews/latest": {
+      "get": {
+        "tags": ["Revues"],
+        "operationId": "getLatestCaseReview",
+        "summary": "Dernière revue créée pour un cas (restauration après rechargement), avec ses décisions.",
+        "parameters": [{ "name": "caseId", "in": "path", "required": true, "schema": { "type": "string" }, "examples": { "pantheon": { "value": "case-hof-ranking" } } }],
+        "responses": {
+          "200": { "description": "Revue complète.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ReviewDetail" } } } },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "405": { "$ref": "#/components/responses/MethodNotAllowed" },
+          "500": { "$ref": "#/components/responses/InternalError" },
+          "501": { "$ref": "#/components/responses/NotImplemented" }
+        }
+      }
+    },
     "/api/v1/openapi.json": {
       "get": {
         "tags": ["Système"],
@@ -179,14 +284,15 @@
   },
   "components": {
     "parameters": {
-      "CaseId": { "name": "caseId", "in": "path", "required": true, "schema": { "type": "string" }, "examples": { "doublon": { "value": "case-dup-arnm" }, "manquante": { "value": "case-missing-geotherm" } } }
+      "CaseId": { "name": "caseId", "in": "path", "required": true, "schema": { "type": "string" }, "examples": { "doublon": { "value": "case-dup-arnm" }, "manquante": { "value": "case-missing-geotherm" } } },
+      "ReviewId": { "name": "reviewId", "in": "path", "required": true, "schema": { "type": "string", "pattern": "^rev_[0-9a-f]{32}$" } }
     },
     "headers": {
       "XRequestId": { "description": "Identifiant unique de la requête.", "schema": { "type": "string" } }
     },
     "responses": {
       "InvalidJson": { "description": "`400 INVALID_JSON` — corps JSON illisible.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
-      "NotFound": { "description": "`404 CASE_NOT_FOUND`, `DECISION_NOT_FOUND` ou `ROUTE_NOT_FOUND`.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+      "NotFound": { "description": "`404 CASE_NOT_FOUND`, `DECISION_NOT_FOUND`, `REVIEW_NOT_FOUND` ou `ROUTE_NOT_FOUND`.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
       "MethodNotAllowed": {
         "description": "`405 METHOD_NOT_ALLOWED` — voir l'en-tête `Allow`.",
         "headers": { "Allow": { "schema": { "type": "string" } } },
@@ -196,7 +302,8 @@
       "PayloadTooLarge": { "description": "`413 PAYLOAD_TOO_LARGE`.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
       "UnsupportedMediaType": { "description": "`415 UNSUPPORTED_MEDIA_TYPE` — JSON requis.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
       "ValidationError": { "description": "`422 VALIDATION_ERROR` — `details.field` désigne le champ fautif.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
-      "InternalError": { "description": "`500 INTERNAL_ERROR`.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+      "InternalError": { "description": "`500 INTERNAL_ERROR`.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+      "NotImplemented": { "description": "`501 NOT_IMPLEMENTED` — le stockage injecté n'implémente pas `recordReview`, `getReview`, `getLatestReview`.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
     },
     "schemas": {
       "Error": {
@@ -239,10 +346,11 @@
           "timestamp": { "type": "string", "format": "date-time" }
         }
       },
-      "RuleType": { "type": "string", "enum": ["sum_deduplicate", "avg_exclude_missing", "sum_filter_range"] },
+      "RuleType": { "type": "string", "enum": ["sum_deduplicate", "avg_exclude_missing", "sum_filter_range", "rank_dedupe_votes"] },
+      "RecordRuleType": { "type": "string", "description": "Règles évaluées sur des fiches `{ records, config }`.", "enum": ["sum_deduplicate", "avg_exclude_missing", "sum_filter_range"] },
       "Decision": {
         "type": "object",
-        "required": ["decisionId", "caseId", "decision", "reason", "actor", "initialValue", "estimatedCorrectedValue", "delta", "proofHash", "idempotencyKey", "createdAt"],
+        "required": ["decisionId", "caseId", "decision", "reason", "actor", "initialValue", "estimatedCorrectedValue", "delta", "proofHash", "idempotencyKey", "createdAt", "reviewId"],
         "properties": {
           "decisionId": { "type": "string" },
           "caseId": { "type": "string" },
@@ -254,7 +362,8 @@
           "delta": { "type": "number" },
           "proofHash": { "type": "string" },
           "idempotencyKey": { "type": ["string", "null"] },
-          "createdAt": { "type": "string", "format": "date-time" }
+          "createdAt": { "type": "string", "format": "date-time" },
+          "reviewId": { "type": ["string", "null"], "description": "Revue concernée (`null` pour les décisions sur un cas de l'adaptateur)." }
         }
       },
       "CaseSummary": {
@@ -456,7 +565,7 @@
         "required": ["ruleType", "records"],
         "additionalProperties": false,
         "properties": {
-          "ruleType": { "$ref": "#/components/schemas/RuleType" },
+          "ruleType": { "$ref": "#/components/schemas/RecordRuleType" },
           "records": { "type": "array", "maxItems": 10000, "items": { "type": "object", "additionalProperties": true } },
           "config": {
             "type": "object",
@@ -522,6 +631,162 @@
         "required": ["total", "decisions"],
         "properties": {
           "total": { "type": "integer", "minimum": 0 },
+          "decisions": { "type": "array", "items": { "$ref": "#/components/schemas/Decision" } }
+        }
+      },
+      "RankingItem": {
+        "type": "object",
+        "required": ["id", "title"],
+        "additionalProperties": false,
+        "properties": { "id": { "type": "string", "minLength": 1, "description": "Unique dans `items`." }, "title": { "type": "string", "minLength": 1 } }
+      },
+      "Vote": {
+        "type": "object",
+        "required": ["voteId", "exhibitId", "peerId", "at"],
+        "additionalProperties": false,
+        "properties": {
+          "voteId": { "type": "string", "minLength": 1, "description": "Unique dans `records`." },
+          "exhibitId": { "type": "string", "minLength": 1 },
+          "peerId": { "type": "string", "minLength": 1 },
+          "at": { "type": "integer", "minimum": 0, "description": "Horodatage (ms) ; départage `(at ASC, voteId ASC par points de code)`." }
+        }
+      },
+      "RankingConfig": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": { "unit": { "type": "string", "minLength": 1, "default": "votes" } }
+      },
+      "RankingInput": {
+        "type": "object",
+        "required": ["ruleType", "items", "records"],
+        "additionalProperties": false,
+        "properties": {
+          "ruleType": { "type": "string", "const": "rank_dedupe_votes" },
+          "items": { "type": "array", "minItems": 1, "maxItems": 10000, "items": { "$ref": "#/components/schemas/RankingItem" } },
+          "records": { "type": "array", "minItems": 0, "maxItems": 10000, "items": { "$ref": "#/components/schemas/Vote" } },
+          "config": { "$ref": "#/components/schemas/RankingConfig" }
+        }
+      },
+      "RankingRow": {
+        "type": "object",
+        "required": ["exhibitId", "title", "count", "rank"],
+        "properties": {
+          "exhibitId": { "type": "string" },
+          "title": { "type": "string" },
+          "count": { "type": "integer", "minimum": 0 },
+          "rank": { "type": "integer", "minimum": 1, "description": "Rang compétition (1, 1, 3) ; tri `count DESC`, puis `exhibitId ASC`." }
+        }
+      },
+      "RankingComparison": {
+        "type": "object",
+        "required": ["initialValue", "estimatedCorrectedValue", "delta", "deltaPercent", "percentBase", "unit", "initialRecordCount", "correctedRecordCount", "impactExplanation"],
+        "properties": {
+          "initialValue": { "type": "integer", "description": "Votes valides (pièce connue), doublons compris." },
+          "estimatedCorrectedValue": { "type": "integer", "description": "Votes conservés après déduplication." },
+          "delta": { "type": "integer" },
+          "deltaPercent": { "type": ["number", "null"], "description": "`null` si aucun vote valide." },
+          "percentBase": { "type": "string", "const": "initial" },
+          "unit": { "type": "string" },
+          "initialRecordCount": { "type": "integer" },
+          "correctedRecordCount": { "type": "integer" },
+          "impactExplanation": { "type": "string" }
+        }
+      },
+      "RankingReplay": {
+        "type": "object",
+        "required": ["sourceDataPreserved", "rule", "anomaly", "ignoredRecords", "ranking", "comparison", "reproducibility"],
+        "properties": {
+          "sourceDataPreserved": { "type": "boolean", "const": true },
+          "rule": {
+            "type": "object",
+            "required": ["ruleType", "label", "description", "config"],
+            "properties": {
+              "ruleType": { "type": "string", "const": "rank_dedupe_votes" },
+              "label": { "type": "string" },
+              "description": { "type": "string" },
+              "config": { "type": "object", "required": ["unit"], "properties": { "unit": { "type": "string" } } }
+            }
+          },
+          "anomaly": { "$ref": "#/components/schemas/Anomaly" },
+          "ignoredRecords": {
+            "type": "array",
+            "description": "Votes sur une pièce absente de `items` : exclus avant et après correction.",
+            "items": {
+              "type": "object",
+              "required": ["recordId", "issue", "reason", "record"],
+              "properties": {
+                "recordId": { "type": "string" },
+                "issue": { "type": "string", "const": "unknown_item" },
+                "reason": { "type": "string" },
+                "record": { "$ref": "#/components/schemas/Vote" }
+              }
+            }
+          },
+          "ranking": {
+            "type": "object",
+            "required": ["before", "after", "changed"],
+            "properties": {
+              "before": { "type": "array", "description": "Classement sur tous les votes valides (doublons compris).", "items": { "$ref": "#/components/schemas/RankingRow" } },
+              "after": { "type": "array", "description": "Classement corrigé (doublons exclus).", "items": { "$ref": "#/components/schemas/RankingRow" } },
+              "changed": { "type": "boolean", "description": "Vrai si un `count` ou un `rank` diffère entre `before` et `after`." }
+            }
+          },
+          "comparison": { "$ref": "#/components/schemas/RankingComparison" },
+          "reproducibility": { "$ref": "#/components/schemas/Reproducibility" }
+        }
+      },
+      "ReviewInput": {
+        "type": "object",
+        "required": ["caseId", "ruleType", "items", "records"],
+        "additionalProperties": false,
+        "properties": {
+          "caseId": { "type": "string", "minLength": 1, "maxLength": 120, "pattern": "^[\\x20-\\x7E]+$", "description": "ASCII imprimable, sans `/`, distinct des cas de l'adaptateur.", "examples": ["case-hof-ranking"] },
+          "ruleType": { "type": "string", "const": "rank_dedupe_votes" },
+          "items": { "type": "array", "minItems": 1, "maxItems": 10000, "items": { "$ref": "#/components/schemas/RankingItem" } },
+          "records": { "type": "array", "minItems": 0, "maxItems": 10000, "items": { "$ref": "#/components/schemas/Vote" } },
+          "config": { "$ref": "#/components/schemas/RankingConfig" }
+        }
+      },
+      "Review": {
+        "type": "object",
+        "required": ["reviewId", "caseId", "ruleType", "proofHash", "createdAt"],
+        "properties": {
+          "reviewId": { "type": "string", "pattern": "^rev_[0-9a-f]{32}$" },
+          "caseId": { "type": "string" },
+          "ruleType": { "type": "string", "const": "rank_dedupe_votes" },
+          "proofHash": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+          "createdAt": { "type": "string", "format": "date-time", "description": "Première soumission de cet instantané." }
+        }
+      },
+      "ReviewCreateResult": {
+        "type": "object",
+        "required": ["deduplicated", "review", "result", "latestDecision", "decisions"],
+        "properties": {
+          "deduplicated": { "type": "boolean" },
+          "review": { "$ref": "#/components/schemas/Review" },
+          "result": { "$ref": "#/components/schemas/RankingReplay" },
+          "latestDecision": { "oneOf": [{ "$ref": "#/components/schemas/Decision" }, { "type": "null" }] },
+          "decisions": { "type": "array", "items": { "$ref": "#/components/schemas/Decision" } }
+        }
+      },
+      "ReviewDetail": {
+        "type": "object",
+        "required": ["review", "snapshot", "result", "latestDecision", "decisions"],
+        "properties": {
+          "review": { "$ref": "#/components/schemas/Review" },
+          "snapshot": { "$ref": "#/components/schemas/RankingInput" },
+          "result": { "$ref": "#/components/schemas/RankingReplay" },
+          "latestDecision": { "oneOf": [{ "$ref": "#/components/schemas/Decision" }, { "type": "null" }] },
+          "decisions": { "type": "array", "items": { "$ref": "#/components/schemas/Decision" } }
+        }
+      },
+      "ReviewDecisionResult": {
+        "type": "object",
+        "required": ["deduplicated", "decision", "review", "decisions"],
+        "properties": {
+          "deduplicated": { "type": "boolean" },
+          "decision": { "$ref": "#/components/schemas/Decision" },
+          "review": { "$ref": "#/components/schemas/Review" },
           "decisions": { "type": "array", "items": { "$ref": "#/components/schemas/Decision" } }
         }
       }

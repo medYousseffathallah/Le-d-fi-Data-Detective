@@ -25,7 +25,8 @@ L'exemple du sujet — « 12 places libres alors qu'une réservation est compté
 | Couche | Rôle | Emplacement |
 |---|---|---|
 | **Moteur pur** | Calcul déterministe, aucune route, aucune UI, aucune base | [`packages/engine/src/index.js`](../packages/engine/src/index.js) |
-| **Microservice HTTP** | Preuve, rejeu, décisions, idempotence, persistance SQLite/JSON | [`packages/service/src/app.js`](../packages/service/src/app.js) |
+| **Microservice HTTP** | Preuve, rejeu, décisions, idempotence, persistance SQLite/JSON, **revues par instantané** (`/api/v1/reviews*`) | [`packages/service/src/app.js`](../packages/service/src/app.js) |
+| **Règle de classement** | `rank_dedupe_votes` : classement par votes, doublons `(peerId, exhibitId)`, avant/après | [`packages/engine/src/ranking.js`](../packages/engine/src/ranking.js) |
 | **Adaptateur de données** | Isole les données nationales du moteur | [`packages/engine/src/adapter.js`](../packages/engine/src/adapter.js) |
 | **Application de démonstration** | Musée 2006–2046 + widget embarquable | [`packages/web`](../packages/web) |
 | **Guides** | Jury, branchement, contrat | [`docs/`](.) |
@@ -115,7 +116,7 @@ Le jury voit donc la donnée fautive (`v4`, même `peerId` + même `exhibitId` q
 
 Après `F5` :
 
-- `GET /api/v1/cases/case-hof-ranking/decisions` renvoie la dernière décision, son motif, son auteur, son horodatage et le `proofHash` de la preuve ;
+- `GET /api/v1/cases/case-hof-ranking/reviews/latest` renvoie le dernier instantané contrôlé, la preuve recalculée (avant/après), la dernière décision, son motif, son auteur, son horodatage et le `proofHash` ;
 - le panneau réaffiche la décision et applique le même classement effectif ;
 - l'historique complet reste consultable, avec les décisions précédentes.
 
@@ -125,7 +126,9 @@ C'est le point que le prototype local ne sait pas faire.
 
 ## 5. Comment le microservice se branche
 
-### 5.1 Mapping vote → fiche de calcul
+> **Voie recommandée (livrée)** : la règle dédiée `rank_dedupe_votes` et l'API de revues — voir §6. Les §5.1 et §5.2 décrivent la projection historique sur `sum_deduplicate`, toujours valable pour un rejeu sans état.
+
+### 5.1 Mapping vote → fiche de calcul (voie historique `sum_deduplicate`)
 
 Le moteur attend des fiches avec un champ numérique et une clé d'unicité. Un vote se projette naturellement ainsi :
 
@@ -217,10 +220,10 @@ Réponse utile (extrait) :
 
 ### 5.3 Décision et persistance
 
-Une fois le cas déclaré dans un adaptateur (`case-hof-ranking`), le panneau appelle :
+Le Panthéon n'est pas un cas d'adaptateur : il crée une revue (`POST /api/v1/reviews`, §6) puis décide sur cette revue :
 
 ```http
-POST /api/v1/cases/case-hof-ranking/decisions
+POST /api/v1/reviews/rev_<32 hex>/decisions
 Content-Type: application/json
 Idempotency-Key: hof-2026-12-04-001
 
@@ -233,42 +236,44 @@ Idempotency-Key: hof-2026-12-04-001
 
 - `201 Created` pour une nouvelle décision ;
 - `200 OK` + `deduplicated: true` pour une répétition identique ;
-- `409 Conflict` si la même clé d'idempotence est réutilisée avec un contenu différent ;
-- la décision stocke `initialValue`, `estimatedCorrectedValue`, `delta`, `proofHash`, le motif, l'auteur et l'horodatage.
+- `409 Conflict` si la même clé d'idempotence est réutilisée avec un contenu différent (ou sur une autre revue) ;
+- la décision stocke `reviewId`, `initialValue`, `estimatedCorrectedValue`, `delta`, `proofHash`, le motif, l'auteur et l'horodatage ;
+- la même décision avec le même motif sur une **nouvelle** revue (votes différents, donc nouveau `proofHash`) est bien enregistrée (`201`).
 
 Après rechargement :
 
 ```http
+GET /api/v1/cases/case-hof-ranking/reviews/latest
 GET /api/v1/cases/case-hof-ranking/decisions
 ```
 
-renvoie `latestDecision` et l'historique trié du plus récent au plus ancien.
+La première route restaure la revue complète ; la seconde renvoie l'historique de toutes les décisions du cas (toutes revues confondues), trié du plus récent au plus ancien.
 
 ---
 
-## 6. La brique qui manque encore
+## 6. L'API de revue (livrée)
 
-Le microservice actuel peut **calculer** le rejeu des votes avec `sum_deduplicate`, mais il ne peut pas encore **persister une décision sur des votes fournis par le client**. Voici pourquoi, et comment corriger.
+### Constats qui l'ont motivée
 
-### Constats
-
-1. **Le moteur renvoie des totaux et une ventilation, pas un classement ordonné.** `breakdownByGallery` donne les comptes par pièce, mais l'ordre et les rangs sont à recalculer côté client.
+1. **Le moteur historique renvoie des totaux, pas un classement ordonné.** `breakdownByGallery` donne les comptes par pièce, mais l'ordre et les rangs étaient à recalculer côté client.
 2. **`POST /api/v1/replay/custom` est sans état.** Il ne crée aucun cas et n'écrit rien.
-3. **`POST /api/v1/cases/:caseId/decisions` exige un cas d'adaptateur.** `createDecision` appelle `buildCaseContext`, donc `adapter.getCaseSnapshot(caseId)` ; un cas purement client renvoie `404 CASE_NOT_FOUND`.
-4. **Les votes du Musée 2046 sont P2P.** Le serveur ne les relaie pas (`TEAM.md` §6). Un adaptateur statique ne peut donc pas les lire.
-5. **La décision doit rester attachée à la preuve exacte.** Si les votes changent, une décision « accepted » rendue sur l'ancien classement ne doit pas s'appliquer silencieusement au nouveau.
+3. **`POST /api/v1/cases/:caseId/decisions` exige un cas d'adaptateur** (`404 CASE_NOT_FOUND` pour un cas purement client).
+4. **Les votes du Musée 2046 sont P2P et en mémoire.** Le serveur ne les relaie pas (`TEAM.md` §6) et ils disparaissent après `F5`.
+5. **La décision doit rester attachée à la preuve exacte.** Si les votes changent, une décision rendue sur l'ancien classement ne doit pas s'appliquer silencieusement au nouveau.
+6. **Départage** : `sum_deduplicate` conserve la première fiche du tableau, alors que `dedupeVotes` conserve le vote le plus ancien (`at`).
 
-### Option recommandée — ajouter une API de « revue » (snapshot)
+### Règle `rank_dedupe_votes`
 
-C'est la voie qui respecte le P2P, garde le service autonome et rend la preuve auditable.
+- entrée stricte : `items` (`{ id, title }`, 1 à 10 000, `id` unique), `records` (`{ voteId, exhibitId, peerId, at }`, 0 à 10 000, `voteId` unique, `at` entier ≥ 0 — **liste vide autorisée**), `config?` (`{ unit?: string }`, défaut `"votes"`). Toute clé inconnue est refusée (`422`, `details.field`) ;
+- votes triés par `(at ASC, voteId ASC)` : le **plus ancien** est conservé, comme `ranking.ts` ;
+- votes sur une pièce inconnue : `ignoredRecords` (ni avant ni après) ;
+- doublons `(peerId, exhibitId)` (clé `canonicalize([peerId, exhibitId])`, sans collision de séparateur) : `anomaly.faultyRecords` ;
+- `ranking.before` (tous les votes valides) et `ranking.after` (sans doublons) : `{ exhibitId, title, count, rank }`, tri `count DESC` puis `exhibitId ASC`, rangs `1, 1, 3` ; `ranking.changed` ;
+- `proofHash` indépendant de l'ordre d'arrivée des votes et des pièces.
 
-**Nouveau type de règle** : `rank_dedupe_votes`
+Le contrat exact est dans [`ARCHITECTURE_AND_CONTRACT.md`](ARCHITECTURE_AND_CONTRACT.md) (§3 bis et « Revues par instantané ») et dans [`openapi.json`](../packages/service/openapi.json).
 
-- entrée : `records` de votes, `config` (`peerIdField`, `itemIdField`, `labelField`, `unit`) ;
-- sortie : `ranking.before` et `ranking.after` (tableaux `{ itemId, label, count, rank }`), `duplicates`, `comparison` (`initialValue`, `estimatedCorrectedValue`, `delta`), `proofHash` ;
-- déduplication : `(peerId, itemId)`, on conserve le vote le plus ancien (`at`), comme `ranking.ts` aujourd'hui.
-
-**Nouveaux endpoints** :
+### Endpoints
 
 ```http
 POST /api/v1/reviews
@@ -277,25 +282,59 @@ Content-Type: application/json
 {
   "caseId": "case-hof-ranking",
   "ruleType": "rank_dedupe_votes",
-  "records": [ … ],
-  "config": { "peerIdField": "peerId", "itemIdField": "exhibitId", "labelField": "title", "unit": "votes" }
+  "items": [
+    { "id": "a", "title": "Alpha" },
+    { "id": "b", "title": "Béta" }
+  ],
+  "records": [
+    { "voteId": "v1", "exhibitId": "b", "peerId": "p1", "at": 1796378400000 },
+    { "voteId": "v2", "exhibitId": "b", "peerId": "p2", "at": 1796378460000 },
+    { "voteId": "v3", "exhibitId": "a", "peerId": "p3", "at": 1796378520000 },
+    { "voteId": "v4", "exhibitId": "a", "peerId": "p3", "at": 1796378580000 }
+  ]
 }
 ```
 
-Réponse : `reviewId`, `sourceDataPreserved`, `rule`, `anomaly`, `comparison`, `ranking.before`, `ranking.after`, `reproducibility.proofHash`.
+Réponse `201 Created` (`Location: /api/v1/reviews/rev_…`), extrait réel :
 
-```http
-POST /api/v1/reviews/:reviewId/decisions   { decision, reason, actor? }
-GET  /api/v1/reviews/:reviewId             → snapshot + preuve + décisions
-GET  /api/v1/cases/case-hof-ranking/decisions → historique du cas
+```json
+{
+  "deduplicated": false,
+  "review": { "reviewId": "rev_5e3718c10adde8a8485a2b5d9515ef35", "caseId": "case-hof-ranking", "ruleType": "rank_dedupe_votes", "proofHash": "5e3718c10adde8a8485a2b5d9515ef35afe5dff2bd3d87118d22b7fd2b439fdb", "createdAt": "…" },
+  "result": {
+    "anomaly": { "type": "duplicate", "severity": "high", "summary": "1 vote en double détecté : v4 duplique v3 (visiteur p3, pièce a).", "faultyRecords": [{ "recordId": "v4", "issue": "duplicate", "duplicateOf": "v3", "excludedValue": 1 }] },
+    "ignoredRecords": [],
+    "ranking": {
+      "before": [{ "exhibitId": "a", "title": "Alpha", "count": 2, "rank": 1 }, { "exhibitId": "b", "title": "Béta", "count": 2, "rank": 1 }],
+      "after": [{ "exhibitId": "b", "title": "Béta", "count": 2, "rank": 1 }, { "exhibitId": "a", "title": "Alpha", "count": 1, "rank": 2 }],
+      "changed": true
+    },
+    "comparison": { "initialValue": 4, "estimatedCorrectedValue": 3, "delta": -1, "deltaPercent": -25, "percentBase": "initial", "unit": "votes" },
+    "reproducibility": { "proofHash": "5e3718c1…", "sourceRevision": "votes-5e3718c10adde8a8", "engineVersion": "1.0.0" }
+  },
+  "latestDecision": null,
+  "decisions": []
+}
 ```
 
-Le service stocke le snapshot exact (votes + configuration) avec `reviewId`. La décision référence ce snapshot et son `proofHash`. Après rechargement, le panneau peut :
+- Le même instantané renvoyé (même dans un autre ordre) → `200` + `Idempotent-Replayed: true` + `Content-Location`, revue inchangée.
+- `caseId` : 1 à 120 caractères ASCII imprimables, sans `/`, distinct des cas de l'adaptateur.
 
-1. relire la dernière décision du cas ;
-2. comparer son `proofHash` au rejeu courant ;
-3. n'appliquer la décision que si les données sont identiques, sinon afficher « décision antérieure rendue sur une autre version du classement » ;
-4. conserver la preuve initiale dans l'historique.
+```http
+POST /api/v1/reviews/:reviewId/decisions     { decision, reason, actor? }  (+ Idempotency-Key)
+GET  /api/v1/reviews/:reviewId                → { review, snapshot, result, latestDecision, decisions } (proofHash revérifié)
+GET  /api/v1/cases/case-hof-ranking/reviews/latest → idem, pour la dernière revue créée du cas
+GET  /api/v1/cases/case-hof-ranking/decisions → historique du cas (toutes revues)
+GET  /api/v1/decisions?reviewId=rev_…        → décisions d'une revue
+```
+
+Après rechargement, le panneau :
+
+1. appelle `GET /api/v1/cases/case-hof-ranking/reviews/latest` (restaure preuve, avant/après, décision, motif) ;
+2. si de nouveaux votes arrivent, crée une nouvelle revue : son `proofHash` diffère, et la décision précédente est présentée comme « rendue sur une autre version du classement » ;
+3. conserve l'historique complet via `GET /api/v1/cases/case-hof-ranking/decisions`.
+
+> « Dernière revue » = dernière revue **créée** : renvoyer un instantané déjà connu ne la fait pas remonter (adressage par contenu, revue immuable).
 
 ### Option de repli — décision locale
 
@@ -344,14 +383,14 @@ Puis, côté `musee-2046`, exposer l'URL du service (variable `VITE_DETECTIVE_UR
 
 ### Côté microservice (ce dépôt)
 
-- [ ] Ajouter `rank_dedupe_votes` au moteur + tests (avant/après, égalités, `at` le plus ancien, doublons de séparateurs).
-- [ ] Ajouter les endpoints `reviews` (création, lecture, décisions) + tests d'idempotence et de rechargement.
-- [ ] Mettre à jour `openapi.json` et `ARCHITECTURE_AND_CONTRACT.md`.
-- [ ] Ajouter un cas de démonstration `case-hof-ranking` avec le scénario `v1..v4` ci-dessus.
+- [x] Ajouter `rank_dedupe_votes` au moteur + tests (avant/après, égalités, `at` le plus ancien, doublons de séparateurs, pièce inconnue, `records: []`, ordre d'entrée).
+- [x] Ajouter les endpoints `reviews` (création, lecture, décisions, dernière revue du cas) + tests d'idempotence, de rechargement (SQLite et JSON) et de migration SQLite.
+- [x] Mettre à jour `openapi.json` et `ARCHITECTURE_AND_CONTRACT.md`.
+- [x] Scénario `case-hof-ranking` couvert par les tests via `/api/v1/reviews` (pas de cas d'adaptateur statique : les votes restent côté client).
 
 ### Côté `musee-2046`
 
-- [ ] Créer `web/src/defis/halloffame/api.ts` : `createReview`, `getCaseDecisions`, `postDecision`.
+- [ ] Créer `web/src/defis/halloffame/api.ts` : `createReview`, `getLatestReview`, `postReviewDecision`, `getCaseDecisions`.
 - [ ] Remplacer le calcul local de `Panel.tsx` par la réponse du service, en gardant `ranking.ts` comme repli hors ligne.
 - [ ] Brancher `onDecision` sur l'état d'affichage du classement (valeur effective + preuve initiale).
 - [ ] Ajouter un test de rechargement (la décision et le motif réapparaissent).

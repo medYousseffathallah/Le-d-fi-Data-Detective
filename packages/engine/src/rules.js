@@ -3,13 +3,21 @@ import { EngineValidationError } from "./errors.js";
 import { cleanFloat, formatNumber, formatPercent, formatValue, plural, round2, sum } from "./format.js";
 
 /** Types de règles supportés par le moteur. */
-export const RULE_TYPES = Object.freeze(["sum_deduplicate", "avg_exclude_missing", "sum_filter_range"]);
+export const RULE_TYPES = Object.freeze(["sum_deduplicate", "avg_exclude_missing", "sum_filter_range", "rank_dedupe_votes"]);
+
+/**
+ * Règles évaluées sur des fiches `{ records, config }` (via `evaluateRule`).
+ * `rank_dedupe_votes` a un contrat d'entrée propre (`{ items, records }`) et
+ * s'exécute via `replayRanking` (ou `replayCustom`, qui y délègue).
+ */
+export const RECORD_RULE_TYPES = Object.freeze(["sum_deduplicate", "avg_exclude_missing", "sum_filter_range"]);
 
 /** Type d'anomalie isolé par chaque règle. */
 export const ANOMALY_TYPE_BY_RULE = Object.freeze({
   sum_deduplicate: "duplicate",
   avg_exclude_missing: "missing",
   sum_filter_range: "out_of_range",
+  rank_dedupe_votes: "duplicate",
 });
 
 const RULE_LABELS = Object.freeze({
@@ -63,12 +71,24 @@ export function assertRuleType(ruleType, field = "ruleType") {
   return ruleType;
 }
 
+/** Valide qu'une règle s'évalue sur des fiches `{ records, config }` (exclut `rank_dedupe_votes`). */
+export function assertRecordRuleType(ruleType, field = "ruleType") {
+  assertRuleType(ruleType, field);
+  if (!RECORD_RULE_TYPES.includes(ruleType)) {
+    invalid(
+      `« ${field} » : la règle « ${ruleType} » attend { items, records } et s'exécute via replayRanking ou replayCustom ; elle ne peut pas être utilisée ici.`,
+      field,
+    );
+  }
+  return ruleType;
+}
+
 /**
  * Fusionne et valide la configuration d'une règle.
  * @returns {object} configuration résolue (toutes les clés explicites, aucune `undefined`).
  */
 export function resolveConfig(ruleType, rawConfig, fieldPrefix = "config") {
-  assertRuleType(ruleType);
+  assertRecordRuleType(ruleType);
   if (rawConfig === undefined || rawConfig === null) rawConfig = {};
   if (!isPlainObject(rawConfig)) invalid(`« ${fieldPrefix} » doit être un objet.`, fieldPrefix);
 
@@ -258,7 +278,7 @@ function buildBreakdown(rows, scopeSet, excludedSet) {
   });
 }
 
-function severityOf(faultyCount, deltaPercent) {
+export function severityOf(faultyCount, deltaPercent) {
   if (faultyCount === 0) return "none";
   if (deltaPercent === null) return "high";
   const magnitude = Math.abs(deltaPercent);
@@ -457,7 +477,7 @@ function buildImpactExplanation(ruleType, result, comparison, config) {
  * @returns {object} résultat interne complet (rule, anomaly, comparison, calculation).
  */
 export function evaluateRule(ruleType, records, rawConfig, { recordsField = "records", configField = "config" } = {}) {
-  assertRuleType(ruleType);
+  assertRecordRuleType(ruleType);
   const config = resolveConfig(ruleType, rawConfig, configField);
   const rows = prepareRows(records, config, ruleType, recordsField);
 

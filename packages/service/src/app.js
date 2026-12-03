@@ -14,6 +14,7 @@ import {
   computeProofHash,
   replayCase,
   replayCustom,
+  replayRanking,
 } from "../../engine/src/index.js";
 import { HttpError, toErrorResponse } from "./errors.js";
 
@@ -29,6 +30,10 @@ const REASON_MAX = 1000;
 const ACTOR_MAX = 120;
 const IDEMPOTENCY_KEY_MAX = 255;
 const STORE_METHODS = ["recordDecision", "listDecisions", "getLatestDecision", "countDecisions", "getDriverName", "close"];
+/** Méthodes requises uniquement par les routes /reviews* (vérifiées à l'appel, pas à la construction). */
+const REVIEW_STORE_METHODS = ["recordReview", "getReview", "getLatestReview"];
+const REVIEW_RULE_TYPE = "rank_dedupe_votes";
+const REVIEW_CASE_ID_MAX = 120;
 const OPENAPI_URL = new URL("../openapi.json", import.meta.url);
 
 /* ------------------------------------------------------------------ */
@@ -459,16 +464,29 @@ export function createService({
     return { status: 201, headers: { Location: location }, body: { deduplicated: false, decision, case: summary } };
   }
 
+  /** Vrai si le cas (hors adaptateur) possède des revues ou des décisions en stockage. */
+  async function hasStoredCaseData(caseId) {
+    if (REVIEW_STORE_METHODS.every((method) => typeof storage[method] === "function") && (await storage.getLatestReview(caseId))) {
+      return true;
+    }
+    return (await storage.countDecisions(caseId)) > 0;
+  }
+
   async function listCaseDecisions({ params }) {
-    const snapshot = await getCaseSnapshot(params.caseId);
-    const caseId = snapshot.caseDef.caseId;
+    const snapshot = await adapter.getCaseSnapshot(params.caseId);
+    if (!snapshot && !(await hasStoredCaseData(params.caseId))) await getCaseSnapshot(params.caseId);
+    const caseId = snapshot ? snapshot.caseDef.caseId : params.caseId;
     const decisions = await storage.listDecisions({ caseId });
     return { body: { caseId, total: decisions.length, latestDecision: decisions[0] ?? null, decisions } };
   }
 
   async function listAllDecisions({ url }) {
     const caseId = url.searchParams.get("caseId");
-    const decisions = await storage.listDecisions(caseId === null || caseId === "" ? {} : { caseId });
+    const reviewId = url.searchParams.get("reviewId");
+    const filter = {};
+    if (caseId !== null && caseId !== "") filter.caseId = caseId;
+    if (reviewId !== null && reviewId !== "") filter.reviewId = reviewId;
+    const decisions = await storage.listDecisions(filter);
     return { body: { total: decisions.length, decisions } };
   }
 
@@ -485,6 +503,186 @@ export function createService({
     return { body: { decision } };
   }
 
+  /* ---------------------------- Revues ----------------------------- */
+
+  function assertReviewStorage() {
+    const missing = REVIEW_STORE_METHODS.filter((method) => typeof storage[method] !== "function");
+    if (missing.length > 0) {
+      throw new HttpError(
+        501,
+        "NOT_IMPLEMENTED",
+        `Le stockage configuré ne prend pas en charge les revues (méthodes manquantes : ${missing.join(", ")}).`,
+        { missing },
+      );
+    }
+  }
+
+  function reviewNotFound(details) {
+    return new HttpError(404, "REVIEW_NOT_FOUND", "Revue introuvable.", details);
+  }
+
+  function reviewLocation(reviewId) {
+    return `/api/v1/reviews/${encodeURIComponent(reviewId)}`;
+  }
+
+  function toReviewMeta(stored) {
+    return {
+      reviewId: stored.reviewId,
+      caseId: stored.caseId,
+      ruleType: stored.ruleType,
+      proofHash: stored.proofHash,
+      createdAt: stored.createdAt,
+    };
+  }
+
+  async function parseReviewCaseId(value) {
+    if (
+      typeof value !== "string" ||
+      value.trim() === "" ||
+      value.length > REVIEW_CASE_ID_MAX ||
+      !/^[\x20-\x7E]+$/.test(value) ||
+      value.includes("/")
+    ) {
+      throw validationError(
+        `« caseId » doit contenir entre 1 et ${REVIEW_CASE_ID_MAX} caractères ASCII imprimables, sans « / ».`,
+        "caseId",
+      );
+    }
+    if (await adapter.getCaseSnapshot(value)) {
+      throw validationError(
+        `« caseId » « ${value} » est déjà un cas de l'adaptateur : utilisez /api/v1/cases/{caseId}/decisions ou un autre identifiant.`,
+        "caseId",
+      );
+    }
+    return value;
+  }
+
+  /** Relit une revue et revérifie son `proofHash` par recalcul (toute divergence est une erreur serveur). */
+  function verifyReview(stored) {
+    let result;
+    try {
+      result = replayRanking(stored.snapshot, { caseId: stored.caseId });
+    } catch (err) {
+      if (err instanceof EngineValidationError) {
+        throw new HttpError(500, "INTERNAL_ERROR", `L'instantané stocké de la revue « ${stored.reviewId} » est invalide : ${err.message}`, {
+          reviewId: stored.reviewId,
+          ...(err.details ?? {}),
+        });
+      }
+      throw err;
+    }
+    if (result.reproducibility.proofHash !== stored.proofHash) {
+      throw new HttpError(500, "INTERNAL_ERROR", `Empreinte divergente pour la revue « ${stored.reviewId} » : l'instantané stocké ne reproduit pas son proofHash.`, {
+        reviewId: stored.reviewId,
+        storedProofHash: stored.proofHash,
+        recomputedProofHash: result.reproducibility.proofHash,
+      });
+    }
+    return result;
+  }
+
+  async function reviewDecisions(stored) {
+    const [latestDecision, decisions] = await Promise.all([
+      storage.getLatestDecision(stored.caseId, { reviewId: stored.reviewId }),
+      storage.listDecisions({ caseId: stored.caseId, reviewId: stored.reviewId }),
+    ]);
+    return { latestDecision: latestDecision ?? null, decisions };
+  }
+
+  async function buildReviewPayload(stored) {
+    const result = verifyReview(stored);
+    const { latestDecision, decisions } = await reviewDecisions(stored);
+    return { review: toReviewMeta(stored), snapshot: stored.snapshot, result, latestDecision, decisions };
+  }
+
+  async function loadReview(reviewId) {
+    assertReviewStorage();
+    const stored = await storage.getReview(reviewId);
+    if (!stored) throw reviewNotFound({ reviewId });
+    return stored;
+  }
+
+  async function createReview({ req }) {
+    assertReviewStorage();
+    const body = await readJsonBody(req, maxCustomReplayBytes);
+    if (!isPlainObject(body)) {
+      throw validationError("Le corps doit être un objet JSON { caseId, ruleType, items, records, config? }.", "body");
+    }
+    const { caseId: rawCaseId, ...snapshot } = body;
+    if (snapshot.ruleType !== REVIEW_RULE_TYPE) {
+      throw validationError(`« ruleType » doit valoir « ${REVIEW_RULE_TYPE} ».`, "ruleType");
+    }
+    const caseId = await parseReviewCaseId(rawCaseId);
+    const result = replayRanking(snapshot, { caseId });
+    const proofHash = result.reproducibility.proofHash;
+    const { deduplicated, review: stored } = await storage.recordReview({
+      reviewId: `rev_${proofHash.slice(0, 32)}`,
+      caseId,
+      ruleType: REVIEW_RULE_TYPE,
+      proofHash,
+      createdAt: toIsoString(clock()),
+      snapshot,
+    });
+    if (stored.proofHash !== proofHash) {
+      throw new HttpError(500, "INTERNAL_ERROR", `Collision d'identifiant de revue « ${stored.reviewId} ».`, { reviewId: stored.reviewId });
+    }
+    const { latestDecision, decisions } = await reviewDecisions(stored);
+    const location = reviewLocation(stored.reviewId);
+    const payload = { deduplicated, review: toReviewMeta(stored), result, latestDecision, decisions };
+    if (deduplicated) {
+      return { status: 200, headers: { "Idempotent-Replayed": "true", "Content-Location": location }, body: payload };
+    }
+    return { status: 201, headers: { Location: location }, body: payload };
+  }
+
+  async function getReview({ params }) {
+    const stored = await loadReview(params.reviewId);
+    return { body: await buildReviewPayload(stored) };
+  }
+
+  async function getLatestCaseReview({ params }) {
+    assertReviewStorage();
+    const stored = await storage.getLatestReview(params.caseId);
+    if (!stored) throw reviewNotFound({ caseId: params.caseId });
+    return { body: await buildReviewPayload(stored) };
+  }
+
+  async function createReviewDecision({ req, params }) {
+    const body = await readJsonBody(req, maxBodyBytes);
+    const stored = await loadReview(params.reviewId);
+    const input = parseDecisionInput(body, req.headers["idempotency-key"]);
+    const result = verifyReview(stored);
+    const { caseId, reviewId } = stored;
+    const normalizedReason = normalizeText(input.reason);
+    const normalizedActor = normalizeText(input.actor);
+    const requestHash = computeProofHash({ caseId, reviewId, decision: input.decision, normalizedReason, normalizedActor });
+
+    const { deduplicated, decision } = await storage.recordDecision({
+      decisionId: `dec_${randomUUID()}`,
+      caseId,
+      reviewId,
+      decision: input.decision,
+      reason: input.reason,
+      normalizedReason,
+      actor: input.actor,
+      normalizedActor,
+      initialValue: result.comparison.initialValue,
+      estimatedCorrectedValue: result.comparison.estimatedCorrectedValue,
+      delta: result.comparison.delta,
+      proofHash: stored.proofHash,
+      idempotencyKey: input.idempotencyKey,
+      requestHash,
+      createdAt: toIsoString(clock()),
+    });
+    const decisions = await storage.listDecisions({ caseId, reviewId });
+    const location = `/api/v1/decisions/${encodeURIComponent(decision.decisionId)}`;
+    const payload = { deduplicated, decision, review: toReviewMeta(stored), decisions };
+    if (deduplicated) {
+      return { status: 200, headers: { "Idempotent-Replayed": "true", "Content-Location": location }, body: payload };
+    }
+    return { status: 201, headers: { Location: location }, body: payload };
+  }
+
   async function getOpenapi() {
     return { body: openapi };
   }
@@ -499,6 +697,18 @@ export function createService({
       pattern: /^\/api\/v1\/cases\/([^/]+)\/decisions$/,
       params: ["caseId"],
       methods: { GET: listCaseDecisions, POST: createDecision },
+    },
+    {
+      pattern: /^\/api\/v1\/cases\/([^/]+)\/reviews\/latest$/,
+      params: ["caseId"],
+      methods: { GET: getLatestCaseReview },
+    },
+    { pattern: /^\/api\/v1\/reviews$/, params: [], methods: { POST: createReview } },
+    { pattern: /^\/api\/v1\/reviews\/([^/]+)$/, params: ["reviewId"], methods: { GET: getReview } },
+    {
+      pattern: /^\/api\/v1\/reviews\/([^/]+)\/decisions$/,
+      params: ["reviewId"],
+      methods: { POST: createReviewDecision },
     },
     { pattern: /^\/api\/v1\/decisions$/, params: [], methods: { GET: listAllDecisions } },
     { pattern: /^\/api\/v1\/decisions\/([^/]+)$/, params: ["decisionId"], methods: { GET: getDecision } },

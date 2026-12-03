@@ -13,6 +13,7 @@ import {
   deepFreeze,
   replayCase,
   replayCustom,
+  replayRanking,
 } from "../src/index.js";
 import { createMuseumDemoAdapter } from "../src/datasets/museum-demo-adapter.js";
 import pkg from "../package.json" with { type: "json" };
@@ -50,6 +51,7 @@ describe("frontière du package", () => {
       "computeProof",
       "replayCase",
       "replayCustom",
+      "replayRanking",
       "EngineValidationError",
     ]) {
       assert.ok(expected in engine, `export manquant : ${expected}`);
@@ -582,6 +584,194 @@ describe("replayCustom", () => {
     assertValidationError(() => replayCustom({ ruleType: "avg_exclude_missing", records: ok, config: { galleryFilter: "Absente" } }), "config.galleryFilter");
     assertValidationError(() => replayCustom({ ruleType: "avg_exclude_missing", records: [{ beneficiariesM: null }] }), "records");
     assertValidationError(() => replayCustom({ ruleType: "sum_deduplicate", records: ok }, { sourceRevision: 3 }), "options.sourceRevision");
-    assert.deepEqual([...RULE_TYPES], ["sum_deduplicate", "avg_exclude_missing", "sum_filter_range"]);
+    assert.deepEqual([...RULE_TYPES], ["sum_deduplicate", "avg_exclude_missing", "sum_filter_range", "rank_dedupe_votes"]);
+    assert.equal(engine.ANOMALY_TYPE_BY_RULE.rank_dedupe_votes, "duplicate");
+  });
+});
+
+describe("rank_dedupe_votes (replayRanking)", () => {
+  const ITEMS = [
+    { id: "beta", title: "Béta" },
+    { id: "alpha", title: "Alpha" },
+  ];
+  // v1 et v2 : même visiteur p1 sur Alpha (v2 est un vote répété) ; `at` dans le désordre.
+  const VOTES = [
+    { voteId: "v4", exhibitId: "beta", peerId: "p2", at: 400 },
+    { voteId: "v2", exhibitId: "alpha", peerId: "p1", at: 200 },
+    { voteId: "v3", exhibitId: "beta", peerId: "p1", at: 300 },
+    { voteId: "v1", exhibitId: "alpha", peerId: "p1", at: 100 },
+  ];
+  const input = (overrides = {}) => ({ ruleType: "rank_dedupe_votes", items: ITEMS, records: VOTES, ...overrides });
+  const strip = (rows) => rows.map(({ exhibitId, count, rank }) => [exhibitId, count, rank]);
+
+  it("scénario v1..v4 : Alpha 2 / Béta 2 → Béta 2 / Alpha 1", () => {
+    const result = replayRanking(input(), { caseId: "case-hof-ranking" });
+    assert.deepEqual(Object.keys(result).sort(), [
+      "anomaly",
+      "comparison",
+      "ignoredRecords",
+      "ranking",
+      "reproducibility",
+      "rule",
+      "sourceDataPreserved",
+    ]);
+    assert.equal(result.sourceDataPreserved, true);
+    assert.equal(result.rule.ruleType, "rank_dedupe_votes");
+    assert.deepEqual(result.rule.config, { unit: "votes" });
+    assert.deepEqual(strip(result.ranking.before), [["alpha", 2, 1], ["beta", 2, 1]]);
+    assert.deepEqual(strip(result.ranking.after), [["beta", 2, 1], ["alpha", 1, 2]]);
+    assert.equal(result.ranking.before[0].title, "Alpha");
+    assert.equal(result.ranking.changed, true);
+    assert.equal(result.anomaly.type, "duplicate");
+    assert.equal(result.anomaly.severity, "high");
+    assert.deepEqual(
+      result.anomaly.faultyRecords.map((f) => [f.recordId, f.issue, f.duplicateOf, f.excludedValue]),
+      [["v2", "duplicate", "v1", 1]],
+    );
+    assert.deepEqual(result.anomaly.faultyRecords[0].record, VOTES[1]);
+    assert.deepEqual(
+      result.anomaly.affectedReferenceRecords.map((r) => [r.recordId, r.role, r.value]),
+      [["v1", "canonical", 1]],
+    );
+    assert.deepEqual(result.ignoredRecords, []);
+    const c = result.comparison;
+    assert.deepEqual(
+      [c.initialValue, c.estimatedCorrectedValue, c.delta, c.deltaPercent, c.percentBase, c.unit, c.initialRecordCount, c.correctedRecordCount],
+      [4, 3, -1, -25, "initial", "votes", 4, 3],
+    );
+    assert.match(c.impactExplanation, /v2 → v1/);
+    assert.match(result.reproducibility.proofHash, /^[0-9a-f]{64}$/);
+    assert.equal(result.reproducibility.sourceRevision, `votes-${result.reproducibility.proofHash.slice(0, 16)}`);
+    assert.equal(result.reproducibility.engineVersion, "1.0.0");
+  });
+
+  it("égalité de `at` départagée par voteId (points de code)", () => {
+    const records = [
+      { voteId: "b", exhibitId: "alpha", peerId: "p", at: 5 },
+      { voteId: "a", exhibitId: "alpha", peerId: "p", at: 5 },
+      { voteId: "c", exhibitId: "alpha", peerId: "p", at: 1 },
+    ];
+    const result = replayRanking(input({ records }));
+    assert.deepEqual(result.anomaly.faultyRecords.map((f) => [f.recordId, f.duplicateOf]), [["a", "c"], ["b", "c"]]);
+    const tie = replayRanking(input({ records: records.slice(0, 2) }));
+    assert.deepEqual(tie.anomaly.faultyRecords.map((f) => [f.recordId, f.duplicateOf]), [["b", "a"]]);
+  });
+
+  it("la clé (peerId, exhibitId) n'est pas sujette aux collisions de séparateur", () => {
+    const items = [
+      { id: "a", title: "A" },
+      { id: "b|a", title: "B|A" },
+      { id: "a|b", title: "A|B" },
+    ];
+    const records = [
+      { voteId: "v1", exhibitId: "b|a", peerId: "a", at: 1 },
+      { voteId: "v2", exhibitId: "a", peerId: "a|b", at: 2 },
+      { voteId: "v3", exhibitId: "a|b", peerId: "x", at: 3 },
+    ];
+    const result = replayRanking({ ruleType: "rank_dedupe_votes", items, records });
+    assert.equal(result.anomaly.faultyRecords.length, 0);
+    assert.equal(result.anomaly.severity, "none");
+    assert.equal(result.ranking.changed, false);
+    assert.deepEqual(strip(result.ranking.after), [["a", 1, 1], ["a|b", 1, 1], ["b|a", 1, 1]]);
+  });
+
+  it("isole les votes sur pièce inconnue dans ignoredRecords", () => {
+    const records = [...VOTES, { voteId: "v9", exhibitId: "ghost", peerId: "p1", at: 50 }];
+    const result = replayRanking(input({ records }));
+    assert.deepEqual(result.ignoredRecords.map((r) => [r.recordId, r.issue]), [["v9", "unknown_item"]]);
+    assert.equal(result.ignoredRecords[0].record.exhibitId, "ghost");
+    assert.equal(result.comparison.initialValue, 4);
+    assert.equal(result.comparison.estimatedCorrectedValue, 3);
+    assert.ok(!result.ranking.before.some((r) => r.exhibitId === "ghost"));
+  });
+
+  it("accepte records: [] (classement à 0 vote, deltaPercent null)", () => {
+    const result = replayRanking(input({ records: [] }));
+    assert.deepEqual(strip(result.ranking.before), [["alpha", 0, 1], ["beta", 0, 1]]);
+    assert.deepEqual(result.ranking.after, result.ranking.before);
+    assert.equal(result.ranking.changed, false);
+    assert.equal(result.comparison.initialValue, 0);
+    assert.equal(result.comparison.delta, 0);
+    assert.equal(result.comparison.deltaPercent, null);
+    assert.equal(result.anomaly.severity, "none");
+    assert.deepEqual(result.anomaly.faultyRecords, []);
+  });
+
+  it("rangs compétition 1, 1, 3", () => {
+    const items = [{ id: "a", title: "A" }, { id: "b", title: "B" }, { id: "c", title: "C" }];
+    const records = [
+      { voteId: "1", exhibitId: "a", peerId: "p1", at: 1 },
+      { voteId: "2", exhibitId: "b", peerId: "p1", at: 2 },
+    ];
+    const result = replayRanking({ ruleType: "rank_dedupe_votes", items, records, config: { unit: "voix" } });
+    assert.deepEqual(strip(result.ranking.after), [["a", 1, 1], ["b", 1, 1], ["c", 0, 3]]);
+    assert.equal(result.comparison.unit, "voix");
+  });
+
+  it("proofHash indépendant de l'ordre d'entrée, sensible au caseId et aux données", () => {
+    const a = replayRanking(input(), { caseId: "case-hof-ranking" });
+    const b = replayRanking(input({ items: [...ITEMS].reverse(), records: [...VOTES].reverse() }), { caseId: "case-hof-ranking" });
+    assert.equal(a.reproducibility.proofHash, b.reproducibility.proofHash);
+    assert.deepEqual(a, b);
+    assert.notEqual(replayRanking(input()).reproducibility.proofHash, a.reproducibility.proofHash);
+    const other = replayRanking(input({ records: VOTES.slice(0, 3) }), { caseId: "case-hof-ranking" });
+    assert.notEqual(other.reproducibility.proofHash, a.reproducibility.proofHash);
+    assert.equal(replayRanking(input(), { sourceRevision: "rev-1" }).reproducibility.sourceRevision, "rev-1");
+  });
+
+  it("ne mute jamais les entrées (y compris gelées)", () => {
+    const frozen = deepFreeze(structuredClone(input()));
+    const before = structuredClone(frozen);
+    const result = replayRanking(frozen);
+    assert.deepStrictEqual(frozen, before);
+    assert.equal(result.sourceDataPreserved, true);
+    result.anomaly.faultyRecords[0].record.at = -1;
+    assert.equal(frozen.records[1].at, 200);
+  });
+
+  it("replayCustom délègue à replayRanking", () => {
+    const direct = replayRanking(input(), { sourceRevision: "rev-x" });
+    const viaCustom = replayCustom(input(), { sourceRevision: "rev-x" });
+    assert.deepEqual(viaCustom, direct);
+  });
+
+  it("valide strictement les entrées (422 VALIDATION_ERROR)", () => {
+    assertValidationError(() => replayRanking(null), "body");
+    assertValidationError(() => replayRanking(input({ ruleType: "sum_deduplicate" })), "ruleType");
+    assertValidationError(() => replayRanking(input({ extra: 1 })), "extra");
+    assertValidationError(() => replayCustom(input({ extra: 1 })), "extra");
+    assertValidationError(() => replayRanking(input({ config: [] })), "config");
+    assertValidationError(() => replayRanking(input({ config: { bogus: 1 } })), "config.bogus");
+    assertValidationError(() => replayRanking(input({ config: { unit: "" } })), "config.unit");
+    assertValidationError(() => replayRanking(input({ items: [] })), "items");
+    assertValidationError(() => replayRanking(input({ items: "x" })), "items");
+    assertValidationError(() => replayRanking(input({ items: [null] })), "items[0]");
+    assertValidationError(() => replayRanking(input({ items: [{ id: "", title: "T" }] })), "items[0].id");
+    assertValidationError(() => replayRanking(input({ items: [{ id: "a" }] })), "items[0].title");
+    assertValidationError(() => replayRanking(input({ items: [{ id: "a", title: "A", room: 1 }] })), "items[0].room");
+    assertValidationError(() => replayRanking(input({ items: [...ITEMS, { id: "alpha", title: "Bis" }] })), "items[2].id");
+    assertValidationError(() => replayRanking(input({ records: undefined })), "records");
+    assertValidationError(() => replayRanking(input({ records: {} })), "records");
+    const vote = { voteId: "v", exhibitId: "alpha", peerId: "p", at: 1 };
+    assertValidationError(() => replayRanking(input({ records: [{ ...vote, voteId: 7 }] })), "records[0].voteId");
+    assertValidationError(() => replayRanking(input({ records: [{ ...vote, peerId: " " }] })), "records[0].peerId");
+    assertValidationError(() => replayRanking(input({ records: [{ ...vote, exhibitId: null }] })), "records[0].exhibitId");
+    assertValidationError(() => replayRanking(input({ records: [{ ...vote, at: -1 }] })), "records[0].at");
+    assertValidationError(() => replayRanking(input({ records: [{ ...vote, at: 1.5 }] })), "records[0].at");
+    assertValidationError(() => replayRanking(input({ records: [{ ...vote, at: "1" }] })), "records[0].at");
+    assertValidationError(() => replayRanking(input({ records: [{ ...vote, at: NaN }] })), "records[0].at");
+    assertValidationError(() => replayRanking(input({ records: [{ ...vote, at: Infinity }] })), "records[0].at");
+    assertValidationError(() => replayRanking(input({ records: [{ ...vote, at: undefined }] })), "records[0].at");
+    assertValidationError(() => replayRanking(input({ records: [{ ...vote, weight: 2 }] })), "records[0].weight");
+    assertValidationError(() => replayRanking(input({ records: [vote, { ...vote, at: 2 }] })), "records[1].voteId");
+    assertValidationError(() => replayRanking(input(), { caseId: "" }), "options.caseId");
+    assertValidationError(() => replayRanking(input(), { sourceRevision: 3 }), "options.sourceRevision");
+  });
+
+  it("rank_dedupe_votes n'est pas utilisable comme règle de cas d'adaptateur", async () => {
+    const { meta, snapshot } = await loadDemo("case-dup-arnm");
+    const bad = structuredClone(snapshot);
+    bad.caseDef.ruleType = "rank_dedupe_votes";
+    assertValidationError(() => replayCase(bad, meta, { now: FIXED_NOW }), "caseSnapshot.caseDef.ruleType");
   });
 });

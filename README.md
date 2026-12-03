@@ -75,13 +75,13 @@ npm run start:app
 ## Commandes de test et de vérification
 
 ```bash
-# Tests unitaires du moteur pur (26 tests)
+# Tests unitaires du moteur pur (37 tests)
 npm run test:engine
 
-# Tests d'intégration du microservice HTTP, persistance SQLite/JSON et idempotence (26 tests)
+# Tests d'intégration du microservice HTTP, persistance SQLite/JSON, revues et idempotence (49 tests)
 npm run test:service
 
-# Suite complète Node.js (52 tests)
+# Suite complète Node.js (86 tests)
 npm test
 
 # Vérification E2E complète dans Chromium + redémarrage serveur + génération des 3 captures légendées
@@ -120,10 +120,14 @@ Contrat complet dans [ARCHITECTURE_AND_CONTRACT.md](docs/ARCHITECTURE_AND_CONTRA
 | `GET /api/v1/cases` | Liste des cas contrôlés avec statut effectif et dernière décision |
 | `GET /api/v1/cases/:caseId/proof` | Règle de calcul, étapes, ventilation par salle, fiches sources et `proofHash` SHA-256 |
 | `POST /api/v1/cases/:caseId/replay` | Rejeu non destructif de l'anomalie + comparaison initial / estimé corrigé |
-| `POST /api/v1/replay/custom` | Rejeu déterministe sur des données JSON externes sans écriture en base |
+| `POST /api/v1/replay/custom` | Rejeu déterministe sur des données JSON externes sans écriture en base (`sum_deduplicate`, `avg_exclude_missing`, `sum_filter_range`, `rank_dedupe_votes`) |
+| `POST /api/v1/reviews` | Crée ou rejoue une revue de classement (`rank_dedupe_votes`) persistée avec instantané et `proofHash` (`201` / `200`) |
+| `GET /api/v1/reviews/:reviewId` | Relit l'instantané d'une revue, revérifie son `proofHash` et renvoie ses décisions |
+| `POST /api/v1/reviews/:reviewId/decisions` | Enregistre `accepted` ou `flagged` + `reason` sur une revue donnée (idempotent par `Idempotency-Key` et `proofHash`) |
+| `GET /api/v1/cases/:caseId/reviews/latest` | Dernière revue enregistrée pour un cas client (utilisée après `F5`) |
 | `POST /api/v1/cases/:caseId/decisions` | Enregistre `accepted` ou `flagged` + `reason` (5–1000 car.), idempotent (`Idempotency-Key` et anti-doublon) |
-| `GET /api/v1/cases/:caseId/decisions` | Historique des décisions du cas (du plus récent au plus ancien) |
-| `GET /api/v1/decisions` | Journal global des décisions (filtre optionnel `?caseId=...`) |
+| `GET /api/v1/cases/:caseId/decisions` | Historique des décisions du cas (adaptateur ou revues client, du plus récent au plus ancien) |
+| `GET /api/v1/decisions` | Journal global des décisions (filtres optionnels `?caseId=...` et `?reviewId=...`) |
 | `GET /api/v1/decisions/:decisionId` | Lecture d'une décision précise |
 | `GET /api/v1/openapi.json` | Spécification OpenAPI 3.1 |
 
@@ -173,6 +177,7 @@ curl -s -X POST http://127.0.0.1:4000/api/v1/replay/custom \
 
 - **Parcours jury pas-à-pas** : [docs/GUIDE_JURY.md](docs/GUIDE_JURY.md)
 - **Guide de branchement dans une autre application** : [docs/GUIDE_BRANCHEMENT.md](docs/GUIDE_BRANCHEMENT.md)
+- **Recherche, idées UI & architecture Musée 2046** : [docs/RESEARCH_AND_IDEAS_MUSEE_2046.md](docs/RESEARCH_AND_IDEAS_MUSEE_2046.md)
 - **Intégration au projet national Musée 2046** : [docs/INTEGRATION_MUSEE_2046.md](docs/INTEGRATION_MUSEE_2046.md)
 - **Architecture & contrat détaillé** : [docs/ARCHITECTURE_AND_CONTRACT.md](docs/ARCHITECTURE_AND_CONTRACT.md)
 
