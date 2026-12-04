@@ -13,7 +13,7 @@
     { "name": "Cas", "description": "Indicateurs suspects, preuves de calcul et rejeu." },
     { "name": "Rejeu générique", "description": "Rejeu du moteur pur sur des données externes, sans écriture." },
     { "name": "Décisions", "description": "Décisions du jury (accepter la correction ou signaler)." },
-    { "name": "Revues", "description": "Instantanés de contrôle adressés par contenu (`rank_dedupe_votes`), persistés avec leurs décisions." }
+    { "name": "Revues", "description": "Instantanés de contrôle adressés par contenu (`rank_dedupe_votes`, `sum_deduplicate`, `avg_exclude_missing`, `sum_filter_range`), persistés avec leurs décisions." }
   ],
   "paths": {
     "/api/v1/health": {
@@ -175,8 +175,8 @@
       "post": {
         "tags": ["Revues"],
         "operationId": "createReview",
-        "summary": "Rejoue un classement par votes (`rank_dedupe_votes`) et persiste l'instantané contrôlé, adressé par contenu.",
-        "description": "`reviewId = \"rev_\" + proofHash[0..32]`. Le `proofHash` est indépendant de l'ordre des pièces et des votes : le même instantané (même dans un autre ordre) renvoie `200` + `Idempotent-Replayed: true` avec la revue existante (inchangée, `createdAt` d'origine). Un `caseId` déjà servi par l'adaptateur est refusé (`422`, `details.field = \"caseId\"`). Limite de corps : `maxCustomReplayBytes`.",
+        "summary": "Rejoue l'une des 4 règles (`rank_dedupe_votes`, `sum_deduplicate`, `avg_exclude_missing`, `sum_filter_range`) sur un instantané et le persiste, adressé par contenu.",
+        "description": "Même moteur que `POST /api/v1/replay/custom` (`replayCustom`), mais le `caseId` entre dans le `proofHash` : une revue et un rejeu générique du même instantané ont donc des empreintes différentes. `rank_dedupe_votes` attend `{ caseId, ruleType, items, records, config? }` ; les trois règles « records » attendent `{ caseId, ruleType, records, config? }` (`items` refusé, `records` non vide). `reviewId = \"rev_\" + proofHash[0..32]`. Le même instantané renvoie `200` + `Idempotent-Replayed: true` avec la revue existante (inchangée, `createdAt` d'origine) ; pour `rank_dedupe_votes`, le `proofHash` est en outre indépendant de l'ordre des pièces et des votes. **Une seule règle par `caseId`** : une revue d'une autre règle sur un dossier existant est refusée (`422`, `details.field = \"ruleType\"`). Un `caseId` déjà servi par l'adaptateur est refusé (`422`, `details.field = \"caseId\"`). Limite de corps : `maxCustomReplayBytes`.",
         "requestBody": { "required": true, "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ReviewInput" } } } },
         "responses": {
           "201": {
@@ -206,7 +206,7 @@
       "get": {
         "tags": ["Revues"],
         "operationId": "getReview",
-        "summary": "Relit une revue, recalcule le classement sur l'instantané stocké et revérifie son `proofHash`.",
+        "summary": "Relit une revue, recalcule sa règle sur l'instantané stocké (`replayCustom`, `caseId` compris) et revérifie son `proofHash`.",
         "description": "Une divergence entre le `proofHash` stocké et le `proofHash` recalculé (instantané altéré) renvoie `500 INTERNAL_ERROR`.",
         "parameters": [{ "$ref": "#/components/parameters/ReviewId" }],
         "responses": {
@@ -260,7 +260,18 @@
         "tags": ["Revues"],
         "operationId": "getLatestCaseReview",
         "summary": "Dernière revue créée pour un cas (restauration après rechargement), avec ses décisions.",
-        "parameters": [{ "name": "caseId", "in": "path", "required": true, "schema": { "type": "string" }, "examples": { "pantheon": { "value": "case-hof-ranking" } } }],
+        "parameters": [
+          {
+            "name": "caseId",
+            "in": "path",
+            "required": true,
+            "schema": { "type": "string" },
+            "examples": {
+              "pantheon": { "summary": "Classement par votes (rank_dedupe_votes)", "value": "case-hof-ranking" },
+              "soulCounter": { "summary": "Compteur d'âmes (sum_deduplicate)", "value": "case-soul-counter" }
+            }
+          }
+        ],
         "responses": {
           "200": { "description": "Revue complète.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ReviewDetail" } } } },
           "404": { "$ref": "#/components/responses/NotFound" },
@@ -567,23 +578,25 @@
         "properties": {
           "ruleType": { "$ref": "#/components/schemas/RecordRuleType" },
           "records": { "type": "array", "maxItems": 10000, "items": { "type": "object", "additionalProperties": true } },
-          "config": {
-            "type": "object",
-            "description": "Surcharge de la configuration par défaut de la règle.",
-            "properties": {
-              "valueField": { "type": "string" },
-              "recordIdField": { "type": "string" },
-              "uniqueKeyFields": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
-              "galleryField": { "type": "string" },
-              "galleryFilter": { "type": ["string", "null"] },
-              "yearField": { "type": "string" },
-              "minYear": { "type": "integer" },
-              "maxYear": { "type": "integer" },
-              "unit": { "type": ["string", "null"] },
-              "entityLabelSingular": { "type": "string" },
-              "entityLabelPlural": { "type": "string" }
-            }
-          }
+          "config": { "$ref": "#/components/schemas/RecordRuleConfig" }
+        }
+      },
+      "RecordRuleConfig": {
+        "type": "object",
+        "description": "Surcharge de la configuration par défaut de la règle.",
+        "additionalProperties": false,
+        "properties": {
+          "valueField": { "type": "string" },
+          "recordIdField": { "type": "string" },
+          "uniqueKeyFields": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+          "galleryField": { "type": "string" },
+          "galleryFilter": { "type": ["string", "null"] },
+          "yearField": { "type": "string" },
+          "minYear": { "type": "integer" },
+          "maxYear": { "type": "integer" },
+          "unit": { "type": ["string", "null"] },
+          "entityLabelSingular": { "type": "string" },
+          "entityLabelPlural": { "type": "string" }
         }
       },
       "CustomReplay": {
@@ -735,17 +748,65 @@
           "reproducibility": { "$ref": "#/components/schemas/Reproducibility" }
         }
       },
+      "ReviewCaseId": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 120,
+        "pattern": "^[\\x20-\\x7E]+$",
+        "description": "ASCII imprimable, sans `/`, distinct des cas de l'adaptateur. Entre dans le `proofHash`. Un `caseId` ne porte qu'une seule règle.",
+        "examples": ["case-hof-ranking", "case-soul-counter"]
+      },
       "ReviewInput": {
+        "description": "Instantané à contrôler : `RankingReviewInput` pour `rank_dedupe_votes`, `RecordReviewInput` pour les trois règles « records ».",
+        "oneOf": [{ "$ref": "#/components/schemas/RankingReviewInput" }, { "$ref": "#/components/schemas/RecordReviewInput" }],
+        "discriminator": {
+          "propertyName": "ruleType",
+          "mapping": {
+            "rank_dedupe_votes": "#/components/schemas/RankingReviewInput",
+            "sum_deduplicate": "#/components/schemas/RecordReviewInput",
+            "avg_exclude_missing": "#/components/schemas/RecordReviewInput",
+            "sum_filter_range": "#/components/schemas/RecordReviewInput"
+          }
+        }
+      },
+      "RankingReviewInput": {
         "type": "object",
         "required": ["caseId", "ruleType", "items", "records"],
         "additionalProperties": false,
         "properties": {
-          "caseId": { "type": "string", "minLength": 1, "maxLength": 120, "pattern": "^[\\x20-\\x7E]+$", "description": "ASCII imprimable, sans `/`, distinct des cas de l'adaptateur.", "examples": ["case-hof-ranking"] },
+          "caseId": { "$ref": "#/components/schemas/ReviewCaseId" },
           "ruleType": { "type": "string", "const": "rank_dedupe_votes" },
           "items": { "type": "array", "minItems": 1, "maxItems": 10000, "items": { "$ref": "#/components/schemas/RankingItem" } },
           "records": { "type": "array", "minItems": 0, "maxItems": 10000, "items": { "$ref": "#/components/schemas/Vote" } },
           "config": { "$ref": "#/components/schemas/RankingConfig" }
         }
+      },
+      "RecordReviewInput": {
+        "type": "object",
+        "required": ["caseId", "ruleType", "records"],
+        "additionalProperties": false,
+        "properties": {
+          "caseId": { "$ref": "#/components/schemas/ReviewCaseId" },
+          "ruleType": { "$ref": "#/components/schemas/RecordRuleType" },
+          "records": { "type": "array", "minItems": 1, "maxItems": 10000, "items": { "type": "object", "additionalProperties": true } },
+          "config": { "$ref": "#/components/schemas/RecordRuleConfig" }
+        },
+        "examples": [
+          {
+            "caseId": "case-soul-counter",
+            "ruleType": "sum_deduplicate",
+            "records": [
+              { "recordId": "sess-a", "participantHash": "p1", "value": 1, "gallery": "hall" },
+              { "recordId": "sess-b", "participantHash": "p1", "value": 1, "gallery": "hall" },
+              { "recordId": "sess-c", "participantHash": "p2", "value": 1, "gallery": "hall" }
+            ],
+            "config": { "valueField": "value", "recordIdField": "recordId", "uniqueKeyFields": ["participantHash"], "galleryField": "gallery", "unit": "âmes", "entityLabelSingular": "âme", "entityLabelPlural": "âmes" }
+          }
+        ]
+      },
+      "ReviewResult": {
+        "description": "Résultat recalculé : `RankingReplay` pour `rank_dedupe_votes`, `CustomReplay` pour les règles « records ».",
+        "oneOf": [{ "$ref": "#/components/schemas/RankingReplay" }, { "$ref": "#/components/schemas/CustomReplay" }]
       },
       "Review": {
         "type": "object",
@@ -753,7 +814,7 @@
         "properties": {
           "reviewId": { "type": "string", "pattern": "^rev_[0-9a-f]{32}$" },
           "caseId": { "type": "string" },
-          "ruleType": { "type": "string", "const": "rank_dedupe_votes" },
+          "ruleType": { "$ref": "#/components/schemas/RuleType" },
           "proofHash": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
           "createdAt": { "type": "string", "format": "date-time", "description": "Première soumission de cet instantané." }
         }
@@ -764,7 +825,7 @@
         "properties": {
           "deduplicated": { "type": "boolean" },
           "review": { "$ref": "#/components/schemas/Review" },
-          "result": { "$ref": "#/components/schemas/RankingReplay" },
+          "result": { "$ref": "#/components/schemas/ReviewResult" },
           "latestDecision": { "oneOf": [{ "$ref": "#/components/schemas/Decision" }, { "type": "null" }] },
           "decisions": { "type": "array", "items": { "$ref": "#/components/schemas/Decision" } }
         }
@@ -774,8 +835,11 @@
         "required": ["review", "snapshot", "result", "latestDecision", "decisions"],
         "properties": {
           "review": { "$ref": "#/components/schemas/Review" },
-          "snapshot": { "$ref": "#/components/schemas/RankingInput" },
-          "result": { "$ref": "#/components/schemas/RankingReplay" },
+          "snapshot": {
+            "description": "Instantané normalisé tel que stocké (sans `caseId`).",
+            "oneOf": [{ "$ref": "#/components/schemas/RankingInput" }, { "$ref": "#/components/schemas/CustomReplayInput" }]
+          },
+          "result": { "$ref": "#/components/schemas/ReviewResult" },
           "latestDecision": { "oneOf": [{ "$ref": "#/components/schemas/Decision" }, { "type": "null" }] },
           "decisions": { "type": "array", "items": { "$ref": "#/components/schemas/Decision" } }
         }

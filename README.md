@@ -122,7 +122,7 @@ Contrat complet dans [ARCHITECTURE_AND_CONTRACT.md](docs/ARCHITECTURE_AND_CONTRA
 | `GET /api/v1/cases/:caseId/proof` | Règle de calcul, étapes, ventilation par salle, fiches sources et `proofHash` SHA-256 |
 | `POST /api/v1/cases/:caseId/replay` | Rejeu non destructif de l'anomalie + comparaison initial / estimé corrigé |
 | `POST /api/v1/replay/custom` | Rejeu déterministe sur des données JSON externes sans écriture en base (`sum_deduplicate`, `avg_exclude_missing`, `sum_filter_range`, `rank_dedupe_votes`) |
-| `POST /api/v1/reviews` | Crée ou rejoue une revue de classement (`rank_dedupe_votes`) persistée avec instantané et `proofHash` (`201` / `200`) |
+| `POST /api/v1/reviews` | Crée ou rejoue une revue persistée avec instantané et `proofHash` (`201` / `200`) pour les 4 règles (`rank_dedupe_votes`, `sum_deduplicate`, `avg_exclude_missing`, `sum_filter_range`) ; une seule règle par `caseId` |
 | `GET /api/v1/reviews/:reviewId` | Relit l'instantané d'une revue, revérifie son `proofHash` et renvoie ses décisions |
 | `POST /api/v1/reviews/:reviewId/decisions` | Enregistre `accepted` ou `flagged` + `reason` sur une revue donnée (idempotent par `Idempotency-Key` et `proofHash`) |
 | `GET /api/v1/cases/:caseId/reviews/latest` | Dernière revue enregistrée pour un cas client (utilisée après `F5`) |

@@ -23,9 +23,58 @@ export type {
   PresenceState,
   PresenceView,
 } from './presence';
-export { buildSoulSnapshot, checkSouls, snapshotHash, withReplayedDuplicate } from './souls';
+export {
+  buildSoulSnapshot,
+  checkSouls,
+  snapshotHash,
+  soulDeltaPercent,
+  withReplayedDuplicate,
+} from './souls';
 export type { SoulCheck, SoulDuplicate, SoulRecord } from './souls';
-export { verifySouls, SoulCheckError } from './detective';
-export type { DetectiveOptions, SoulVerdict } from './detective';
-export { saveSoulDecision, loadSoulDecision } from './decision';
-export type { DecisionStore, SoulDecision } from './decision';
+export {
+  assertPseudonymous,
+  fetchLatestSoulReview,
+  fetchSoulReview,
+  loadLastSoulReviewId,
+  saveLastSoulReviewId,
+  SOUL_CASE_ID,
+  SOUL_CONFIG,
+  SOUL_RULE_TYPE,
+  SoulCheckError,
+  verifySouls,
+} from './detective';
+export type {
+  DecisionStore,
+  DetectiveOptions,
+  RemoteSoulDecision,
+  SoulReviewResponse,
+  SoulVerdict,
+  VerifyOptions,
+} from './detective';
+export {
+  loadSoulDecision,
+  saveSoulDecision,
+  soulDecisionIdempotencyKey,
+  submitSoulDecision,
+} from './decision';
+export type { SoulDecision, SoulDecisionInput } from './decision';
+export {
+  canonicalVoteBytes,
+  HOF_CASE_ID,
+  openVotes,
+  parseVoteRecord,
+  pseudonymizeVotes,
+  toRankingSnapshot,
+  verifyVote,
+  VOTES_ROOM_ID,
+  VotesError,
+} from './votes';
+export type {
+  PseudonymousVote,
+  RankingItem,
+  RankingSnapshot,
+  VoteRecord,
+  Votes,
+  VotesOptions,
+  VotesView,
+} from './votes';

@@ -92,6 +92,14 @@ function isTimestamp(value: unknown, now: number): value is number {
   );
 }
 
+/** Exported schema primitives, for record types defined outside this module (votes). */
+export const isValidRecordId = isId;
+export const isValidAuthorKey = isAuthorKey;
+export const isValidSignature = isSignature;
+export function isValidTimestamp(value: unknown, now: number): value is number {
+  return isTimestamp(value, now);
+}
+
 /** C0 controls except tab, LF, and CR, plus DEL, are never legitimate in a memory or chat line. */
 function hasControlCharacter(value: string): boolean {
   for (const char of value) {

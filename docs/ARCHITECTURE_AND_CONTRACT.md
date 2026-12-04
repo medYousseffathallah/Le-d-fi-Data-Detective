@@ -70,7 +70,7 @@
   - `assertDataSourceAdapter(adapter)` : valide la conformité d'un adaptateur au démarrage (`id`, `version`, `getDatasetMetadata`, `listCases`, `getCaseSnapshot`).
   - `computeProof(caseSnapshot, datasetMeta)` : calcule la preuve initiale, la ventilation par salle, les étapes de calcul et le `proofHash` déterministe sur une copie (`structuredClone`) sans muter les sources.
   - `replayCase(caseSnapshot, datasetMeta, options?)` : isole l'anomalie et recalcule le résultat estimé sur une copie profonde sans jamais muter les sources.
-  - `replayCustom({ ruleType, records, config }, options?)` : rejeu générique pour données externes (`"sum_deduplicate"` | `"avg_exclude_missing"` | `"sum_filter_range"`). Avec `ruleType: "rank_dedupe_votes"`, délègue à `replayRanking` (entrée `{ ruleType, items, records, config? }`).
+  - `replayCustom({ ruleType, records, config }, { caseId?, sourceRevision? })` : rejeu générique pour données externes (`"sum_deduplicate"` | `"avg_exclude_missing"` | `"sum_filter_range"`). Avec `ruleType: "rank_dedupe_votes"`, délègue à `replayRanking` (entrée `{ ruleType, items, records, config? }`). `options.caseId` (chaîne non vide, ou `null`/absent) entre dans le `proofHash` ; par défaut `null`, si bien que toutes les empreintes historiques de `POST /api/v1/replay/custom` restent identiques (`ENGINE_VERSION` inchangé, `"1.0.0"`).
   - `replayRanking({ ruleType: "rank_dedupe_votes", items, records, config? }, { caseId?, sourceRevision? })` : classement de pièces par votes avec déduplication `(peerId, exhibitId)` — voir §3 bis.
 - `RULE_TYPES` = `["sum_deduplicate", "avg_exclude_missing", "sum_filter_range", "rank_dedupe_votes"]` ; `ANOMALY_TYPE_BY_RULE.rank_dedupe_votes = "duplicate"`. `rank_dedupe_votes` a son propre contrat d'entrée : il n'est pas utilisable comme `caseDef.ruleType` d'un adaptateur (`422`, `details.field = "caseSnapshot.caseDef.ruleType"`).
 - `ENGINE_VERSION` reste `"1.0.0"` : l'ajout de la règle ne modifie aucun `proofHash` des cas existants.
@@ -200,17 +200,31 @@ Codes utilisés : `400 INVALID_JSON`, `404 CASE_NOT_FOUND`, `404 DECISION_NOT_FO
 10. **`GET /api/v1/openapi.json`** → `200 OK`
    Spécification OpenAPI 3.1 complète couvrant toutes les routes du routeur.
 
-### Revues par instantané (`rank_dedupe_votes`)
+### Revues par instantané (4 règles)
 
-Une **revue** est un instantané de contrôle `{ ruleType, items, records, config? }` envoyé par un client (ex. le Panthéon de Musée 2046, dont les votes ne vivent qu'en mémoire), rejoué par `replayRanking`, puis persisté avec son `proofHash`. Elle est **adressée par contenu** : `reviewId = "rev_" + proofHash.slice(0, 32)`. Les décisions du jury sont rattachées à `reviewId` + `proofHash`.
+Une **revue** est un instantané de contrôle envoyé par un client dont les données ne vivent qu'en mémoire (ex. le Panthéon de Musée 2046 pour les votes, le Compteur d'âmes pour la présence pair-à-pair), rejoué par `replayCustom(snapshot, { caseId })`, puis persisté avec son `proofHash`. Les 4 règles de `RULE_TYPES` sont acceptées :
 
-11. **`POST /api/v1/reviews`** → `201 Created` (`Location: /api/v1/reviews/:reviewId`) | `200 OK` (instantané déjà connu, même dans un autre ordre : `Idempotent-Replayed: true` + `Content-Location`, revue inchangée avec son `createdAt` d'origine) | `400` / `413` / `415` / `422`
-   - Body : `{ caseId, ruleType: "rank_dedupe_votes", items, records, config? }` (limite `maxCustomReplayBytes`).
+| `ruleType` | Instantané stocké (`snapshot`) | Résultat (`result`) | Exemple de `caseId` |
+|---|---|---|---|
+| `rank_dedupe_votes` | `{ ruleType, items, records, config? }` | sortie de `replayRanking` (§3 bis) | `case-hof-ranking` |
+| `sum_deduplicate` | `{ ruleType, records, config? }` | même forme que `POST /api/v1/replay/custom` | `case-soul-counter` |
+| `avg_exclude_missing` | `{ ruleType, records, config? }` | idem | — |
+| `sum_filter_range` | `{ ruleType, records, config? }` | idem | — |
+
+- **`caseId` dans l'empreinte** : `proofHash = computeProofHash({ engineVersion, datasetId: null, sourceRevision, caseId, ruleType, config, records, result })`. Une revue et un `POST /api/v1/replay/custom` du même instantané (où `caseId = null`) ont donc des `proofHash` différents ; les empreintes de `/replay/custom` sont inchangées.
+- **Adressage par contenu** : `reviewId = "rev_" + proofHash.slice(0, 32)`. Les décisions du jury sont rattachées à `reviewId` + `proofHash`.
+- **Une seule règle par `caseId`** : si `getLatestReview(caseId)` existe avec un autre `ruleType`, la création est refusée (`422`, `details.field = "ruleType"`). « Dernière revue » et historique de décisions d'un dossier restent ainsi comparables.
+
+Exemple vérifié (Compteur d'âmes, `sum_deduplicate`, 3 sessions dont 2 du même `participantHash`, configuration de `docs/IDEE_COMPTEUR_DAMES.md` §5.1) : `initialValue = 3`, `estimatedCorrectedValue = 2`, `delta = -1`, `deltaPercent = -33.33` ; `proofHash` = `4ee86bb54bb0b8df29310d367ac34b68fa9ca6adcb6b4cb04b31e09ee238b617` avec `caseId: "case-soul-counter"`, contre `c2256de4466dd98afd827c341cd2924327bad8ddc665955a6b86853dad42be5c` via `/replay/custom`.
+
+11. **`POST /api/v1/reviews`** → `201 Created` (`Location: /api/v1/reviews/:reviewId`) | `200 OK` (instantané déjà connu : `Idempotent-Replayed: true` + `Content-Location`, revue inchangée avec son `createdAt` d'origine ; pour `rank_dedupe_votes`, même dans un autre ordre) | `400` / `413` / `415` / `422`
+   - Body : `{ caseId, ruleType: "rank_dedupe_votes", items, records, config? }` ou `{ caseId, ruleType: "sum_deduplicate" | "avg_exclude_missing" | "sum_filter_range", records, config? }` (limite `maxCustomReplayBytes`).
+   - Ordre de validation : `ruleType` ∈ `RULE_TYPES` (sinon `422`, `details.field = "ruleType"`) → `caseId` → une seule règle par `caseId` (`"ruleType"`) → validation stricte du moteur (`items` refusé sur une règle « records » → `"items"` ; `records` vide → `"records"` ; champ inconnu, configuration invalide…).
    - `caseId` : 1 à 120 caractères ASCII imprimables, sans `/`, non blanc, et **distinct des cas de l'adaptateur** (sinon `422`, `details.field = "caseId"`, pour ne jamais mélanger revues et cas statiques).
-   - Réponse : `{ deduplicated, review: { reviewId, caseId, ruleType, proofHash, createdAt }, result, latestDecision, decisions }` (`result` = sortie de `replayRanking`).
+   - Réponse : `{ deduplicated, review: { reviewId, caseId, ruleType, proofHash, createdAt }, result, latestDecision, decisions }` (`result` = sortie de `replayCustom(snapshot, { caseId })`).
 
 12. **`GET /api/v1/reviews/:reviewId`** → `200 OK` | `404 REVIEW_NOT_FOUND` | `500 INTERNAL_ERROR`
-   Relit la revue, **recalcule** `replayRanking` sur l'instantané stocké et vérifie que le `proofHash` recalculé est identique au `proofHash` stocké (sinon `500`, instantané altéré). Réponse : `{ review, snapshot, result, latestDecision, decisions }` (décisions de cette revue uniquement).
+   Relit la revue, **recalcule** `replayCustom(snapshot, { caseId })` sur l'instantané stocké et vérifie que le `proofHash` recalculé est identique au `proofHash` stocké (sinon `500`, instantané altéré). Réponse : `{ review, snapshot, result, latestDecision, decisions }` (décisions de cette revue uniquement).
 
 13. **`POST /api/v1/reviews/:reviewId/decisions`** → `201 Created` (`Location: /api/v1/decisions/:decisionId`) | `200 OK` (`Idempotent-Replayed: true` + `Content-Location`) | `404 REVIEW_NOT_FOUND` | `409 IDEMPOTENCY_CONFLICT` | `422 VALIDATION_ERROR`
    - Même body et mêmes règles de validation que §6 (`decision`, `reason` 5..1000, `actor?`, `Idempotency-Key`).
@@ -220,7 +234,7 @@ Une **revue** est un instantané de contrôle `{ ruleType, items, records, confi
    - Réponse : `{ deduplicated, decision, review, decisions }`.
 
 14. **`GET /api/v1/cases/:caseId/reviews/latest`** → `200 OK` | `404 REVIEW_NOT_FOUND`
-   Dernière revue **créée** pour le cas (`createdAt DESC`), avec le même payload que §12. Sert à restaurer preuve, avant/après et décision après un rechargement (`F5`).
+   Dernière revue **créée** pour le cas (`createdAt DESC`), avec le même payload que §12. Sert à restaurer preuve, avant/après et décision après un rechargement (`F5`) — par exemple `GET /api/v1/cases/case-soul-counter/reviews/latest` pour le Compteur d'âmes.
 
 ### Persistance
 

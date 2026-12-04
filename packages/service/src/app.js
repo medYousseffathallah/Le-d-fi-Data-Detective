@@ -9,12 +9,12 @@ import { readFileSync } from "node:fs";
 import {
   ENGINE_VERSION,
   EngineValidationError,
+  RULE_TYPES,
   assertDataSourceAdapter,
   computeProof,
   computeProofHash,
   replayCase,
   replayCustom,
-  replayRanking,
 } from "../../engine/src/index.js";
 import { HttpError, toErrorResponse } from "./errors.js";
 
@@ -32,7 +32,8 @@ const IDEMPOTENCY_KEY_MAX = 255;
 const STORE_METHODS = ["recordDecision", "listDecisions", "getLatestDecision", "countDecisions", "getDriverName", "close"];
 /** Méthodes requises uniquement par les routes /reviews* (vérifiées à l'appel, pas à la construction). */
 const REVIEW_STORE_METHODS = ["recordReview", "getReview", "getLatestReview"];
-const REVIEW_RULE_TYPE = "rank_dedupe_votes";
+/** Règle de classement : seule règle de revue qui porte en plus une liste `items`. */
+const RANKING_RULE_TYPE = "rank_dedupe_votes";
 const REVIEW_CASE_ID_MAX = 120;
 const OPENAPI_URL = new URL("../openapi.json", import.meta.url);
 
@@ -557,11 +558,14 @@ export function createService({
     return value;
   }
 
-  /** Relit une revue et revérifie son `proofHash` par recalcul (toute divergence est une erreur serveur). */
+  /**
+   * Relit une revue et revérifie son `proofHash` par recalcul via `replayCustom`
+   * (les 4 règles ; `caseId` inclus dans l'empreinte). Toute divergence est une erreur serveur.
+   */
   function verifyReview(stored) {
     let result;
     try {
-      result = replayRanking(stored.snapshot, { caseId: stored.caseId });
+      result = replayCustom(stored.snapshot, { caseId: stored.caseId });
     } catch (err) {
       if (err instanceof EngineValidationError) {
         throw new HttpError(500, "INTERNAL_ERROR", `L'instantané stocké de la revue « ${stored.reviewId} » est invalide : ${err.message}`, {
@@ -606,19 +610,37 @@ export function createService({
     assertReviewStorage();
     const body = await readJsonBody(req, maxCustomReplayBytes);
     if (!isPlainObject(body)) {
-      throw validationError("Le corps doit être un objet JSON { caseId, ruleType, items, records, config? }.", "body");
+      throw validationError(
+        "Le corps doit être un objet JSON { caseId, ruleType, records, config? } (plus « items » pour rank_dedupe_votes).",
+        "body",
+      );
     }
-    const { caseId: rawCaseId, ...snapshot } = body;
-    if (snapshot.ruleType !== REVIEW_RULE_TYPE) {
-      throw validationError(`« ruleType » doit valoir « ${REVIEW_RULE_TYPE} ».`, "ruleType");
+    const { caseId: rawCaseId, ...input } = body;
+    const { ruleType } = input;
+    if (typeof ruleType !== "string" || !RULE_TYPES.includes(ruleType)) {
+      throw validationError(`« ruleType » doit valoir l'une des règles : ${RULE_TYPES.join(", ")}.`, "ruleType");
     }
     const caseId = await parseReviewCaseId(rawCaseId);
-    const result = replayRanking(snapshot, { caseId });
+    // Invariant : un dossier (caseId) ne porte qu'une seule règle, pour que « latest » reste comparable.
+    const latest = await storage.getLatestReview(caseId);
+    if (latest && latest.ruleType !== ruleType) {
+      throw validationError(
+        `Le dossier « ${caseId} » est déjà suivi avec la règle « ${latest.ruleType} » : impossible d'y enregistrer une revue « ${ruleType} ».`,
+        "ruleType",
+      );
+    }
+    // Validation stricte (champs inconnus, « items » hors classement, « records » vide…) par le moteur.
+    const result = replayCustom(input, { caseId });
+    const snapshot =
+      ruleType === RANKING_RULE_TYPE
+        ? { ruleType, items: input.items, records: input.records }
+        : { ruleType, records: input.records };
+    if (input.config !== undefined) snapshot.config = input.config;
     const proofHash = result.reproducibility.proofHash;
     const { deduplicated, review: stored } = await storage.recordReview({
       reviewId: `rev_${proofHash.slice(0, 32)}`,
       caseId,
-      ruleType: REVIEW_RULE_TYPE,
+      ruleType,
       proofHash,
       createdAt: toIsoString(clock()),
       snapshot,

@@ -11,7 +11,7 @@ import { createService } from "../src/app.js";
 import { loadAdapter, loadConfig, toImportSpecifier } from "../src/config.js";
 import { HttpError, toErrorResponse } from "../src/errors.js";
 import { createStore } from "../src/store/index.js";
-import { EngineValidationError } from "../../engine/src/index.js";
+import { EngineValidationError, replayRanking } from "../../engine/src/index.js";
 import { createMuseumDemoAdapter } from "../../engine/src/datasets/museum-demo-adapter.js";
 
 const SERVER_ENTRY = fileURLToPath(new URL("../src/server.js", import.meta.url));
@@ -970,6 +970,9 @@ const HOF_VOTES = [
   { voteId: "v2-doublon-1", exhibitId: "mrna", peerId: "peer-b", at: 3000 },
 ];
 
+/** Empreinte de la revue HOF, figée avant l'ouverture de /reviews aux 4 règles : elle ne doit jamais bouger. */
+const HOF_PROOF_HASH = "7e1bafd2b65131f252d839037331cfda5316ad0fef09b308d241380cd9a8e0ea";
+
 function reviewBody(overrides = {}) {
   return { caseId: HOF_CASE, ruleType: "rank_dedupe_votes", items: HOF_ITEMS, records: HOF_VOTES, ...overrides };
 }
@@ -1000,6 +1003,7 @@ for (const driver of ["sqlite", "json"]) {
       assert.deepEqual(Object.keys(review).sort(), ["caseId", "createdAt", "proofHash", "reviewId", "ruleType"]);
       assert.equal(review.caseId, HOF_CASE);
       assert.equal(review.ruleType, "rank_dedupe_votes");
+      assert.equal(review.proofHash, HOF_PROOF_HASH);
       assert.equal(result.reproducibility.proofHash, review.proofHash);
       assert.deepEqual(
         result.ranking.before.map((r) => [r.exhibitId, r.count, r.rank]),
@@ -1042,7 +1046,13 @@ for (const driver of ["sqlite", "json"]) {
         [reviewBody({ caseId: "café" }), "caseId"],
         [reviewBody({ caseId: 42 }), "caseId"],
         [reviewBody({ caseId: "case-dup-arnm" }), "caseId"],
+        [reviewBody({ ruleType: "nope" }), "ruleType"],
+        [reviewBody({ ruleType: 42 }), "ruleType"],
+        [reviewBody({ ruleType: undefined }), "ruleType"],
+        // HOF_CASE porte déjà une revue rank_dedupe_votes : une autre règle y est refusée.
         [reviewBody({ ruleType: "sum_deduplicate" }), "ruleType"],
+        // Sur un dossier vierge, une règle « records » refuse le champ « items ».
+        [reviewBody({ caseId: "case-items-check", ruleType: "sum_deduplicate" }), "items"],
         [reviewBody({ items: [] }), "items"],
         [reviewBody({ records: [HOF_VOTES[0], { ...HOF_VOTES[1], voteId: "v1" }] }), "records[1].voteId"],
         [reviewBody({ records: [{ ...HOF_VOTES[0], at: -5 }] }), "records[0].at"],
@@ -1197,6 +1207,269 @@ for (const driver of ["sqlite", "json"]) {
   });
 }
 
+/* ================================================================== */
+/* Revues sur les règles « records » (Compteur d'âmes, sum_deduplicate) */
+/* ================================================================== */
+
+const SOUL_CASE = "case-soul-counter";
+const SOUL_RECORDS = [
+  { recordId: "sess-a", participantHash: "p1", value: 1, gallery: "hall" },
+  { recordId: "sess-b", participantHash: "p1", value: 1, gallery: "hall" },
+  { recordId: "sess-c", participantHash: "p2", value: 1, gallery: "hall" },
+];
+const SOUL_CONFIG = {
+  valueField: "value",
+  recordIdField: "recordId",
+  uniqueKeyFields: ["participantHash"],
+  galleryField: "gallery",
+  unit: "âmes",
+  entityLabelSingular: "âme",
+  entityLabelPlural: "âmes",
+};
+/** `replayCustom(snapshot, { caseId: SOUL_CASE })` : le caseId fait partie de l'empreinte. */
+const SOUL_PROOF_HASH = "4ee86bb54bb0b8df29310d367ac34b68fa9ca6adcb6b4cb04b31e09ee238b617";
+/** Même instantané via /replay/custom (caseId null) : empreinte historique inchangée. */
+const SOUL_CUSTOM_PROOF_HASH = "c2256de4466dd98afd827c341cd2924327bad8ddc665955a6b86853dad42be5c";
+
+const AVG_CASE = "case-avg-score";
+const AVG_RECORDS = [
+  { recordId: "A1", gallery: "hall", score: 4 },
+  { recordId: "A2", gallery: "hall", score: null },
+  { recordId: "A3", gallery: "hall", score: 2 },
+];
+const AVG_CONFIG = { valueField: "score", uniqueKeyFields: ["recordId"] };
+
+function soulBody(overrides = {}) {
+  return { caseId: SOUL_CASE, ruleType: "sum_deduplicate", records: SOUL_RECORDS, config: SOUL_CONFIG, ...overrides };
+}
+
+/** Altère `records` de l'instantané stocké d'une revue, directement dans le fichier de données (service arrêté). */
+async function tamperReviewSnapshot(driver, dataPath, reviewId, mutate) {
+  if (driver === "sqlite") {
+    const { DatabaseSync } = await import("node:sqlite");
+    const db = new DatabaseSync(dataPath);
+    try {
+      const row = db.prepare("SELECT payload_json FROM reviews WHERE review_id = ?").get(reviewId);
+      const snapshot = JSON.parse(row.payload_json);
+      mutate(snapshot);
+      db.prepare("UPDATE reviews SET payload_json = ? WHERE review_id = ?").run(JSON.stringify(snapshot), reviewId);
+    } finally {
+      db.close();
+    }
+    return;
+  }
+  const parsed = JSON.parse(readFileSync(dataPath, "utf8"));
+  mutate(parsed.reviews.find((r) => r.reviewId === reviewId).snapshot);
+  writeFileSync(dataPath, JSON.stringify(parsed), "utf8");
+}
+
+for (const driver of ["sqlite", "json"]) {
+  describe(`revues « records » : Compteur d'âmes (${driver})`, () => {
+    let svc;
+    let dataPath;
+    let soulReview;
+    let soulDecision;
+    before(async () => {
+      dataPath = join(makeTempDir(`dd-soul-${driver}-`), driver === "sqlite" ? "decisions.sqlite" : "decisions.json");
+      svc = await startService({ driver, dataPath });
+    });
+    after(async () => {
+      await svc.stop();
+    });
+
+    test("POST /api/v1/reviews sum_deduplicate : 201 + Location, caseId dans le proofHash", async () => {
+      const res = await api(svc.base, "/api/v1/reviews", { method: "POST", body: soulBody() });
+      assert.equal(res.status, 201, JSON.stringify(res.body));
+      const { review, result } = res.body;
+      assert.equal(res.body.deduplicated, false);
+      assert.equal(review.caseId, SOUL_CASE);
+      assert.equal(review.ruleType, "sum_deduplicate");
+      assert.equal(review.proofHash, SOUL_PROOF_HASH);
+      assert.equal(review.reviewId, `rev_${review.proofHash.slice(0, 32)}`);
+      assert.equal(res.headers.get("location"), `/api/v1/reviews/${review.reviewId}`);
+      assert.equal(result.reproducibility.proofHash, SOUL_PROOF_HASH);
+      assert.equal(result.reproducibility.engineVersion, "1.0.0");
+      assert.equal(result.sourceDataPreserved, true);
+      assert.equal(result.anomaly.type, "duplicate");
+      assert.deepEqual(result.anomaly.faultyRecords.map((f) => [f.recordId, f.duplicateOf]), [["sess-b", "sess-a"]]);
+      assert.deepEqual(
+        [result.comparison.initialValue, result.comparison.estimatedCorrectedValue, result.comparison.delta, result.comparison.deltaPercent],
+        [3, 2, -1, -33.33],
+      );
+      assert.equal(result.comparison.unit, "âmes");
+      assert.equal(res.body.latestDecision, null);
+      assert.deepEqual(res.body.decisions, []);
+
+      // /replay/custom (sans caseId) garde son empreinte historique, distincte de celle de la revue.
+      const custom = await api(svc.base, "/api/v1/replay/custom", {
+        method: "POST",
+        body: { ruleType: "sum_deduplicate", records: SOUL_RECORDS, config: SOUL_CONFIG },
+      });
+      assert.equal(custom.status, 200);
+      assert.equal(custom.body.reproducibility.proofHash, SOUL_CUSTOM_PROOF_HASH);
+      assert.deepEqual(custom.body.comparison, result.comparison);
+      soulReview = review;
+    });
+
+    test("POST /api/v1/reviews : même instantané → 200 Idempotent-Replayed", async () => {
+      const res = await api(svc.base, "/api/v1/reviews", { method: "POST", body: soulBody() });
+      assert.equal(res.status, 200);
+      assert.equal(res.headers.get("idempotent-replayed"), "true");
+      assert.equal(res.headers.get("content-location"), `/api/v1/reviews/${soulReview.reviewId}`);
+      assert.equal(res.body.deduplicated, true);
+      assert.deepEqual(res.body.review, soulReview);
+    });
+
+    test("POST /api/v1/reviews : records vide, items, règle mélangée sur un même caseId → 422", async () => {
+      const cases = [
+        [soulBody({ caseId: "case-soul-empty", records: [] }), "records"],
+        [soulBody({ caseId: "case-soul-items", items: HOF_ITEMS }), "items"],
+        [soulBody({ caseId: "case-soul-bad-config", config: { bogus: 1 } }), "config.bogus"],
+        [soulBody({ ruleType: "avg_exclude_missing", records: AVG_RECORDS, config: AVG_CONFIG }), "ruleType"],
+        [soulBody({ ruleType: "rank_dedupe_votes", items: HOF_ITEMS, records: HOF_VOTES, config: undefined }), "ruleType"],
+      ];
+      for (const [body, field] of cases) {
+        const res = await api(svc.base, "/api/v1/reviews", { method: "POST", body });
+        assertError(res, 422, "VALIDATION_ERROR");
+        assert.equal(res.body.error.details.field, field, JSON.stringify(body).slice(0, 80));
+      }
+      // Aucune de ces requêtes n'a créé de revue.
+      assertError(await api(svc.base, "/api/v1/cases/case-soul-empty/reviews/latest"), 404, "REVIEW_NOT_FOUND");
+      assertError(await api(svc.base, "/api/v1/cases/case-soul-items/reviews/latest"), 404, "REVIEW_NOT_FOUND");
+      const latest = await api(svc.base, `/api/v1/cases/${SOUL_CASE}/reviews/latest`);
+      assert.deepEqual(latest.body.review, soulReview);
+    });
+
+    test("GET /api/v1/reviews/:reviewId : instantané normalisé et proofHash revérifié", async () => {
+      const res = await api(svc.base, `/api/v1/reviews/${soulReview.reviewId}`);
+      assert.equal(res.status, 200);
+      assert.deepEqual(res.body.review, soulReview);
+      assert.deepEqual(res.body.snapshot, { ruleType: "sum_deduplicate", records: SOUL_RECORDS, config: SOUL_CONFIG });
+      assert.equal(res.body.result.reproducibility.proofHash, SOUL_PROOF_HASH);
+      assert.equal(res.body.result.comparison.estimatedCorrectedValue, 2);
+    });
+
+    test("POST /api/v1/reviews/:reviewId/decisions : 201, 200 idempotent, 409", async () => {
+      const path = `/api/v1/reviews/${soulReview.reviewId}/decisions`;
+      const body = { decision: "accepted", reason: "Deux onglets du même navigateur : une seule âme.", actor: "Jury BGH" };
+      const created = await api(svc.base, path, { method: "POST", body, headers: { "Idempotency-Key": "soul-1" } });
+      assert.equal(created.status, 201, JSON.stringify(created.body));
+      const d = created.body.decision;
+      assert.equal(created.headers.get("location"), `/api/v1/decisions/${d.decisionId}`);
+      assert.equal(d.caseId, SOUL_CASE);
+      assert.equal(d.reviewId, soulReview.reviewId);
+      assert.equal(d.proofHash, SOUL_PROOF_HASH);
+      assert.deepEqual([d.initialValue, d.estimatedCorrectedValue, d.delta], [3, 2, -1]);
+      assert.deepEqual(created.body.review, soulReview);
+      assert.deepEqual(created.body.decisions, [d]);
+
+      const replayed = await api(svc.base, path, { method: "POST", body, headers: { "Idempotency-Key": "soul-1" } });
+      assert.equal(replayed.status, 200);
+      assert.equal(replayed.headers.get("idempotent-replayed"), "true");
+      assert.equal(replayed.body.decision.decisionId, d.decisionId);
+
+      assertError(
+        await api(svc.base, path, { method: "POST", body: { ...body, decision: "flagged" }, headers: { "Idempotency-Key": "soul-1" } }),
+        409,
+        "IDEMPOTENCY_CONFLICT",
+      );
+      soulDecision = d;
+    });
+
+    test("GET /api/v1/cases/case-soul-counter/reviews/latest : revue, dernière décision, historique", async () => {
+      const res = await api(svc.base, `/api/v1/cases/${SOUL_CASE}/reviews/latest`);
+      assert.equal(res.status, 200);
+      assert.deepEqual(res.body.review, soulReview);
+      assert.deepEqual(res.body.snapshot, { ruleType: "sum_deduplicate", records: SOUL_RECORDS, config: SOUL_CONFIG });
+      assert.equal(res.body.result.reproducibility.proofHash, SOUL_PROOF_HASH);
+      assert.deepEqual(res.body.latestDecision, soulDecision);
+      assert.deepEqual(res.body.decisions, [soulDecision]);
+      const caseDecisions = await api(svc.base, `/api/v1/cases/${SOUL_CASE}/decisions`);
+      assert.equal(caseDecisions.status, 200);
+      assert.equal(caseDecisions.body.total, 1);
+    });
+
+    test("avg_exclude_missing et sum_filter_range : création, relecture, décision", async () => {
+      const posted = await api(svc.base, "/api/v1/reviews", {
+        method: "POST",
+        body: { caseId: AVG_CASE, ruleType: "avg_exclude_missing", records: AVG_RECORDS, config: AVG_CONFIG },
+      });
+      assert.equal(posted.status, 201, JSON.stringify(posted.body));
+      const avg = posted.body.review;
+      assert.equal(avg.ruleType, "avg_exclude_missing");
+      assert.equal(avg.reviewId, `rev_${avg.proofHash.slice(0, 32)}`);
+      assert.equal(posted.body.result.anomaly.type, "missing");
+      assert.deepEqual([posted.body.result.comparison.initialValue, posted.body.result.comparison.estimatedCorrectedValue], [2, 3]);
+
+      const read = await api(svc.base, `/api/v1/reviews/${avg.reviewId}`);
+      assert.equal(read.status, 200);
+      assert.deepEqual(read.body.review, avg);
+      assert.deepEqual(read.body.snapshot, { ruleType: "avg_exclude_missing", records: AVG_RECORDS, config: AVG_CONFIG });
+      assert.deepEqual(read.body.result, posted.body.result);
+      assert.deepEqual((await api(svc.base, `/api/v1/cases/${AVG_CASE}/reviews/latest`)).body.review, avg);
+      // Le dossier est désormais lié à avg_exclude_missing.
+      assertError(
+        await api(svc.base, "/api/v1/reviews", { method: "POST", body: soulBody({ caseId: AVG_CASE }) }),
+        422,
+        "VALIDATION_ERROR",
+      );
+
+      const range = await api(svc.base, "/api/v1/reviews", {
+        method: "POST",
+        body: {
+          caseId: "case-range",
+          ruleType: "sum_filter_range",
+          records: [
+            { recordId: "F1", year: 2010, beneficiariesM: 10 },
+            { recordId: "F2", year: 2050, beneficiariesM: 5 },
+          ],
+        },
+      });
+      assert.equal(range.status, 201, JSON.stringify(range.body));
+      assert.equal(range.body.review.ruleType, "sum_filter_range");
+      assert.deepEqual([range.body.result.comparison.initialValue, range.body.result.comparison.estimatedCorrectedValue], [15, 10]);
+      for (const review of [avg, range.body.review]) {
+        const decided = await api(svc.base, `/api/v1/reviews/${review.reviewId}/decisions`, {
+          method: "POST",
+          body: { decision: "flagged", reason: "Valeur à confirmer auprès de la source." },
+        });
+        assert.equal(decided.status, 201, JSON.stringify(decided.body));
+        const { initialValue, estimatedCorrectedValue, delta } = decided.body.decision;
+        assert.ok([initialValue, estimatedCorrectedValue, delta].every(Number.isFinite));
+        assert.equal(decided.body.decision.proofHash, review.proofHash);
+      }
+    });
+
+    test("relecture après redémarrage (F5) puis instantané altéré → 500 INTERNAL_ERROR", async () => {
+      await svc.stop();
+      svc = await startService({ driver, dataPath });
+      const latest = await api(svc.base, `/api/v1/cases/${SOUL_CASE}/reviews/latest`);
+      assert.equal(latest.status, 200);
+      assert.deepEqual(latest.body.review, soulReview);
+      assert.deepEqual(latest.body.latestDecision, soulDecision);
+      assert.equal(latest.body.result.reproducibility.proofHash, SOUL_PROOF_HASH);
+
+      await svc.stop();
+      await tamperReviewSnapshot(driver, dataPath, soulReview.reviewId, (snapshot) => {
+        snapshot.records[1].participantHash = "p3";
+      });
+      svc = await startService({ driver, dataPath });
+      assertError(await api(svc.base, `/api/v1/reviews/${soulReview.reviewId}`), 500, "INTERNAL_ERROR");
+      assertError(await api(svc.base, `/api/v1/cases/${SOUL_CASE}/reviews/latest`), 500, "INTERNAL_ERROR");
+      assertError(
+        await api(svc.base, `/api/v1/reviews/${soulReview.reviewId}/decisions`, {
+          method: "POST",
+          body: { decision: "accepted", reason: "Décision sur un instantané altéré." },
+        }),
+        500,
+        "INTERNAL_ERROR",
+      );
+      const tampered = await api(svc.base, `/api/v1/reviews/${soulReview.reviewId}`);
+      assert.equal(tampered.body.error.details.storedProofHash, SOUL_PROOF_HASH);
+    });
+  });
+}
+
 describe("revues : stockage et compatibilité", () => {
   const LEGACY_DECISION = {
     decisionId: "dec_legacy",
@@ -1310,6 +1583,34 @@ describe("revues : stockage et compatibilité", () => {
         assert.throws(() => store.recordDecision({ ...base, decisionId: "dec_6", reviewId: "" }), TypeError);
       } finally {
         store.close();
+      }
+    }
+  });
+
+  test("revue rank_dedupe_votes stockée avant l'extension : revérifiée à l'identique (SQLite et JSON)", async () => {
+    for (const driver of ["sqlite", "json"]) {
+      const dataPath = join(makeTempDir(`dd-legacy-review-${driver}-`), driver === "sqlite" ? "d.sqlite" : "d.json");
+      // Instantané tel que l'écrivait l'ancien code (corps moins caseId, ordre des clés d'origine).
+      const snapshot = { ruleType: "rank_dedupe_votes", items: HOF_ITEMS, records: HOF_VOTES };
+      const reviewId = `rev_${HOF_PROOF_HASH.slice(0, 32)}`;
+      const store = await createStore({ driver, dataPath });
+      try {
+        store.recordReview({ reviewId, caseId: HOF_CASE, ruleType: "rank_dedupe_votes", proofHash: HOF_PROOF_HASH, createdAt: "2026-12-03T21:00:00.000Z", snapshot });
+      } finally {
+        store.close();
+      }
+      const svc = await startService({ driver, dataPath });
+      try {
+        const res = await api(svc.base, `/api/v1/reviews/${reviewId}`);
+        assert.equal(res.status, 200, JSON.stringify(res.body));
+        assert.deepEqual(res.body.snapshot, snapshot);
+        assert.deepStrictEqual(res.body.result, replayRanking(snapshot, { caseId: HOF_CASE }));
+        const again = await api(svc.base, "/api/v1/reviews", { method: "POST", body: reviewBody() });
+        assert.equal(again.status, 200);
+        assert.equal(again.body.review.reviewId, reviewId);
+        assert.equal(again.body.review.createdAt, "2026-12-03T21:00:00.000Z");
+      } finally {
+        await svc.stop();
       }
     }
   });

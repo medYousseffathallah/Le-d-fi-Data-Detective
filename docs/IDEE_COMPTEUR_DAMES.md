@@ -1,7 +1,7 @@
 # Le Compteur d'âmes — présence pair-à-pair contrôlée par Data Detective
 
 > Fiche d'idée et plan d'implémentation pour le projet national **Musée des réussites de l'Humanité (2006–2046)** (`musee-2046`), combinant le défi **AXOPEN « Débranchez le serveur ! »** (pair-à-pair) et le défi **BGH « Data Detective »**.
-> Statut : **bibliothèque implémentée** dans [`microservice/`](../microservice) (`openPresence`, `verifySouls`, décision locale), testée avec une réponse simulée du service uniquement. Reste à faire : panneau et en-tête du hall dans le site, extension de `/api/v1/reviews` (§7), test sur le vrai service et en WebRTC réel. Le contrôle s'appuie sur la règle `sum_deduplicate` déjà livrée dans ce dépôt. Les chiffres de l'exemple ont été recalculés avec le moteur (`replayCustom`) le 2026-12-04.
+> Statut : **bibliothèque implémentée** dans [`microservice/`](../microservice) (`openPresence`, `verifySouls`, décision locale), testée avec une réponse simulée du service uniquement. **Extension de `/api/v1/reviews` livrée** (§7) : le service accepte désormais les revues `sum_deduplicate` (`caseId: "case-soul-counter"`), avec décisions persistées, idempotentes et relues après `F5`. Reste à faire : panneau et en-tête du hall dans le site, branchement de la bibliothèque sur `/api/v1/reviews`, test en WebRTC réel. Le contrôle s'appuie sur la règle `sum_deduplicate` déjà livrée dans ce dépôt. Les chiffres de l'exemple ont été recalculés avec le moteur (`replayCustom`) le 2026-12-04.
 
 ---
 
@@ -58,7 +58,10 @@ Conformément à `PLAN2.md` (Yjs + Trystero + Web Crypto + IndexedDB, logique P2
 
 ### 4.2 Côté Data Detective (ce dépôt)
 
-Aucune nouvelle règle. Le contrôle utilise `sum_deduplicate` avec une configuration dédiée, via `POST /api/v1/replay/custom` (sans écriture en base).
+Aucune nouvelle règle. Le contrôle utilise `sum_deduplicate` avec une configuration dédiée, par deux routes :
+
+- `POST /api/v1/replay/custom` : contrôle ponctuel, **sans écriture** en base ;
+- `POST /api/v1/reviews` avec `caseId: "case-soul-counter"` : même calcul, instantané **persisté** et adressé par contenu, auquel le jury rattache ses décisions (§7).
 
 ## 5. Contrat de données
 
@@ -120,7 +123,32 @@ Content-Type: application/json
 }
 ```
 
-Le `proofHash` ne dépend que des données et de la règle (aucun horodatage) : le même instantané redonne toujours le même hash.
+Le `proofHash` ne dépend que des données, de la règle et du `caseId` (aucun horodatage) : le même instantané redonne toujours le même hash. Valeurs vérifiées par les tests du service :
+
+| Route | `caseId` dans l'empreinte | `proofHash` |
+|---|---|---|
+| `POST /api/v1/replay/custom` | `null` | `c2256de4466dd98afd827c341cd2924327bad8ddc665955a6b86853dad42be5c` |
+| `POST /api/v1/reviews` | `"case-soul-counter"` | `4ee86bb54bb0b8df29310d367ac34b68fa9ca6adcb6b4cb04b31e09ee238b617` |
+
+### 5.3 Revue persistée
+
+Même corps que §5.1, avec en plus le `caseId` :
+
+```http
+POST /api/v1/reviews
+Content-Type: application/json
+```
+
+```json
+{
+  "caseId": "case-soul-counter",
+  "ruleType": "sum_deduplicate",
+  "records": "(les 3 sessions de §5.1)",
+  "config": "(la configuration de §5.1)"
+}
+```
+
+Réponse `201` (`Location: /api/v1/reviews/rev_4ee86bb54bb0b8df29310d367ac34b68`), puis `200` + `Idempotent-Replayed: true` si le même instantané est renvoyé. Le corps contient `review: { reviewId, caseId, ruleType: "sum_deduplicate", proofHash, createdAt }` et `result` (même forme que §5.2, avec l'empreinte de revue).
 
 ## 6. Vie privée et conformité à `PLAN2.md`
 
@@ -137,10 +165,17 @@ Le `proofHash` ne dépend que des données et de la règle (aucun horodatage) : 
 
 ## 7. Persistance des décisions
 
-Aujourd'hui, `POST /api/v1/reviews` n'accepte que `rank_dedupe_votes` (`REVIEW_RULE_TYPE` dans `packages/service/src/app.js`). Deux options :
+**Livré** : `POST /api/v1/reviews` accepte les 4 règles (`rank_dedupe_votes`, `sum_deduplicate`, `avg_exclude_missing`, `sum_filter_range`). Le service valide le `ruleType`, rejoue l'instantané avec `replayCustom(snapshot, { caseId })` et revérifie le `proofHash` à chaque relecture (instantané altéré → `500 INTERNAL_ERROR`). Contrat détaillé : `docs/ARCHITECTURE_AND_CONTRACT.md`, section « Revues par instantané ».
 
-1. **Extension recommandée du service** : ouvrir `/api/v1/reviews` aux règles `sum_deduplicate`, `avg_exclude_missing` et `sum_filter_range` (validation du `ruleType`, appel à `replayCustom` au lieu de `replayRanking`, recalcul du `proofHash` à la relecture). À mettre à jour en même temps : `packages/service/openapi.json`, `packages/service/test/service.test.js` (le test qui rejette `sum_deduplicate` devient positif), `docs/ARCHITECTURE_AND_CONTRACT.md`. Les décisions bénéficient alors de l'idempotence (`Idempotency-Key`), de l'historique et de la relecture après `F5`, comme pour les revues existantes.
-2. **Sans changement du service** : preuve via `/api/v1/replay/custom`, décision stockée côté musée. Acceptable pour un prototype, mais la traçabilité BGH est plus faible.
+Parcours du Compteur d'âmes :
+
+1. `POST /api/v1/reviews` avec `caseId: "case-soul-counter"` et l'instantané de §5.1 → `201` (ou `200` si déjà connu).
+2. `POST /api/v1/reviews/{reviewId}/decisions` avec `{ decision: "accepted" | "flagged", reason, actor? }` et un `Idempotency-Key` déterministe → `201`, puis `200` si rejoué, `409` si la même clé porte un autre contenu. La décision enregistre `reviewId`, `proofHash` et les valeurs 3 → 2 (écart −1).
+3. Après `F5` : `GET /api/v1/cases/case-soul-counter/reviews/latest` → dernière revue, `latestDecision` et historique `decisions`.
+
+Garde-fous : **une seule règle par `caseId`** (une revue `avg_exclude_missing` sur `case-soul-counter` est refusée, `422`, `details.field = "ruleType"`) ; `items` refusé et `records` non vide pour les règles « records » ; `caseId` inclus dans le `proofHash`, sans changer les empreintes de `/api/v1/replay/custom`.
+
+L'option sans persistance (preuve via `/api/v1/replay/custom`, décision stockée côté musée) reste possible si l'équipe retient le contrôle sans envoi persistant (§6), avec une traçabilité BGH plus faible.
 
 ## 8. Plan d'implémentation (`musee-2046`)
 
@@ -154,7 +189,7 @@ Aujourd'hui, `POST /api/v1/reviews` n'accepte que `rank_dedupe_votes` (`REVIEW_R
 | 4. Client | `web/src/defis/visitors/api.ts` (nouveau) | Appel `replay/custom` (délai 4 s, repli local hors ligne), `VITE_DETECTIVE_URL`. |
 | 5. Panneau | `web/src/defis/visitors/Panel.tsx` | Remplacer le `StubPanel` : compteur, table des sessions, « Vérifier », « Rejouer un doublon », accepter/signaler, dernière vérification. |
 | 6. Hall | `web/src/hall/Hall.tsx` | Afficher « X âmes » dans l'en-tête, avec la mention « une âme = un navigateur ». |
-| 7. Service | ce dépôt | Extension des revues (§7, option 1) si retenue. |
+| 7. Service | ce dépôt | **Fait** : extension des revues aux règles « records » (§7). Reste à appeler `/api/v1/reviews` depuis le panneau. |
 
 Dépendances à faire valider avant ajout : `yjs`, `y-indexeddb`, `trystero`.
 
@@ -165,7 +200,7 @@ Dépendances à faire valider avant ajout : `yjs`, `y-indexeddb`, `trystero`.
 - `api.test.ts` : réponse simulée du service, délai dépassé → repli local, erreur `422` affichée.
 - `Panel.test.tsx` : deux onglets simulés → « 3 âmes » → vérifier → 3 → 2 → accepter / signaler avec motif.
 
-**Tests du service (si extension des revues)** : revue `sum_deduplicate` créée (`201`), rejouée (`200`), `proofHash` revérifié à la relecture, décision idempotente.
+**Tests du service (livrés, SQLite et JSON)** : revue `sum_deduplicate` `case-soul-counter` créée (`201` + `Location`, `reviewId = "rev_" + proofHash[0..32]`), rejouée (`200` + `Idempotent-Replayed`), `proofHash` revérifié à la relecture et après redémarrage, instantané altéré → `500`, `records` vide → `422 records`, règle mélangée sur le même `caseId` → `422 ruleType`, décision `201` / `200` / `409`, `reviews/latest` avec historique, aller-retour `avg_exclude_missing`.
 
 **E2E (Playwright, deux contextes indépendants)** : A et B rejoignent le hall → « 2 âmes » ; A ouvre un second onglet → « 3 âmes » ; vérifier → 3 → 2 ; accepter ; recharger → la décision est toujours affichée. Vérifier dans la capture réseau qu'aucune présence ne transite par un serveur de l'équipe hors du clic « Vérifier ».
 
@@ -187,6 +222,6 @@ Dépendances à faire valider avant ajout : `yjs`, `y-indexeddb`, `trystero`.
 ## 11. Questions ouvertes
 
 1. Envoi d'un instantané pseudonymisé au service sur clic, ou contrôle 100 % local (§6) ?
-2. Extension de `/api/v1/reviews` aux règles `records` (§7) ?
+2. ~~Extension de `/api/v1/reviews` aux règles `records` (§7) ?~~ **Tranché : livrée** (`sum_deduplicate`, `avg_exclude_missing`, `sum_filter_range`).
 3. Ajout autorisé de `yjs`, `y-indexeddb`, `trystero` dans `musee-2046` ?
 4. Hébergement du microservice pour la démonstration (Node ≥ 22.5 avec `node:sqlite` : il ne peut pas tourner sur Cloudflare Workers) ?

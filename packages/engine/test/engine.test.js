@@ -468,6 +468,34 @@ describe("replayCustom", () => {
     assert.equal(replayCustom({ ruleType: "sum_deduplicate", records }).reproducibility.proofHash, result.reproducibility.proofHash);
   });
 
+  it("options.caseId : absent ou null ne change pas le proofHash épinglé ; un caseId produit une empreinte distincte et stable", () => {
+    const input = {
+      ruleType: "sum_deduplicate",
+      records: [
+        { recordId: "R1", exhibitCode: "E1", year: 2010, beneficiariesM: 100 },
+        { recordId: "R2", exhibitCode: "E2", year: 2011, beneficiariesM: 50 },
+        { recordId: "R3", exhibitCode: "E1", year: 2010, beneficiariesM: 100 },
+      ],
+    };
+    // Empreinte figée avant l'introduction de `options.caseId` : elle ne doit jamais bouger.
+    const PINNED = "d641153f63119fe3f747247967506ed837554abebab8a3463c2e64783399432e";
+    const base = replayCustom(input);
+    assert.equal(base.reproducibility.proofHash, PINNED);
+    assert.equal(base.reproducibility.sourceRevision, "custom-7f819ea7f9d69eda");
+    assert.deepStrictEqual(replayCustom(input, {}), base);
+    assert.deepStrictEqual(replayCustom(input, { caseId: null }), base);
+    assert.deepStrictEqual(replayCustom(input, { caseId: undefined }), base);
+
+    const soul = replayCustom(input, { caseId: "case-soul-counter" });
+    assert.match(soul.reproducibility.proofHash, /^[0-9a-f]{64}$/);
+    assert.notEqual(soul.reproducibility.proofHash, PINNED);
+    assert.deepStrictEqual(replayCustom(input, { caseId: "case-soul-counter" }), soul);
+    assert.notEqual(replayCustom(input, { caseId: "case-other" }).reproducibility.proofHash, soul.reproducibility.proofHash);
+    // Seule l'empreinte dépend du caseId : le calcul est inchangé.
+    assert.deepStrictEqual(soul.comparison, base.comparison);
+    assert.equal(soul.reproducibility.sourceRevision, base.reproducibility.sourceRevision);
+  });
+
   it("avg_exclude_missing (valeur absente ou null, filtre de salle)", () => {
     const records = [
       { ref: 1, zone: "A", score: 10 },
@@ -584,6 +612,9 @@ describe("replayCustom", () => {
     assertValidationError(() => replayCustom({ ruleType: "avg_exclude_missing", records: ok, config: { galleryFilter: "Absente" } }), "config.galleryFilter");
     assertValidationError(() => replayCustom({ ruleType: "avg_exclude_missing", records: [{ beneficiariesM: null }] }), "records");
     assertValidationError(() => replayCustom({ ruleType: "sum_deduplicate", records: ok }, { sourceRevision: 3 }), "options.sourceRevision");
+    assertValidationError(() => replayCustom({ ruleType: "sum_deduplicate", records: ok }, { caseId: 3 }), "options.caseId");
+    assertValidationError(() => replayCustom({ ruleType: "sum_deduplicate", records: ok }, { caseId: "" }), "options.caseId");
+    assertValidationError(() => replayCustom({ ruleType: "sum_deduplicate", records: ok }, { caseId: "  " }), "options.caseId");
     assert.deepEqual([...RULE_TYPES], ["sum_deduplicate", "avg_exclude_missing", "sum_filter_range", "rank_dedupe_votes"]);
     assert.equal(engine.ANOMALY_TYPE_BY_RULE.rank_dedupe_votes, "duplicate");
   });

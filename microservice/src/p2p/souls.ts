@@ -19,6 +19,8 @@ export interface SoulDuplicate {
   readonly issue: 'duplicate';
   readonly duplicateOf: string;
   readonly excludedValue: 1;
+  /** Service explanation, to be rendered as text only. Absent for a local check. */
+  readonly reason?: string;
 }
 
 export interface SoulCheck {
@@ -28,11 +30,21 @@ export interface SoulCheck {
     readonly initialValue: number;
     readonly estimatedCorrectedValue: number;
     readonly delta: number;
-    /** Percentage of the initial value, rounded to two decimals. */
-    readonly deltaPercent: number;
+    /**
+     * Percentage of the initial value, rounded to two decimals like the Data
+     * Detective engine. `null` when the initial value is 0 (empty hall).
+     */
+    readonly deltaPercent: number | null;
     readonly percentBase: 'initial';
     readonly unit: 'âmes';
   };
+}
+
+/** Same rounding as the engine's `round2(((c - i) / i) * 100)`, without a negative zero. */
+export function soulDeltaPercent(initialValue: number, delta: number): number | null {
+  if (initialValue === 0) return null;
+  const raw = Math.round((delta / initialValue) * 100 * 100) / 100;
+  return Object.is(raw, -0) ? 0 : raw;
 }
 
 /** 0 -> a, 25 -> z, 26 -> aa. */
@@ -91,7 +103,7 @@ export function checkSouls(records: readonly SoulRecord[]): SoulCheck {
       initialValue,
       estimatedCorrectedValue: first.size,
       delta,
-      deltaPercent: initialValue === 0 ? 0 : Math.round((delta / initialValue) * 10_000) / 100,
+      deltaPercent: soulDeltaPercent(initialValue, delta),
       percentBase: 'initial',
       unit: 'âmes',
     },

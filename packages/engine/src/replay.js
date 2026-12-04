@@ -127,6 +127,8 @@ const CUSTOM_INPUT_KEYS = new Set(["ruleType", "records", "config"]);
  * Validation stricte ; calcul sur copie ; aucune écriture.
  * `ruleType: "rank_dedupe_votes"` délègue à `replayRanking` (`{ ruleType, items, records, config? }`).
  * `options.sourceRevision` (chaîne) identifie la révision des données si connue.
+ * `options.caseId` (chaîne, ou `null`/absent) rattache l'empreinte à un dossier
+ * (ex. revue persistée). Par défaut `null` : les `proofHash` historiques restent identiques.
  * @returns {{ sourceDataPreserved, rule, anomaly, comparison, reproducibility }}
  */
 export function replayCustom(input, options = {}) {
@@ -140,12 +142,15 @@ export function replayCustom(input, options = {}) {
   if (options.sourceRevision !== undefined && (typeof options.sourceRevision !== "string" || options.sourceRevision === "")) {
     invalid("« options.sourceRevision » doit être une chaîne non vide.", "options.sourceRevision");
   }
+  if (options.caseId !== undefined && options.caseId !== null && (typeof options.caseId !== "string" || options.caseId.trim() === "")) {
+    invalid("« options.caseId » doit être une chaîne non vide.", "options.caseId");
+  }
 
   const evaluation = evaluateRule(input.ruleType, input.records, input.config ?? {});
   const before = fingerprint(evaluation.records);
   const sourceRevision =
     options.sourceRevision ?? `custom-${computeProofHash(evaluation.records).slice(0, 16)}`;
-  const proofHash = buildProofHash({ datasetId: null, sourceRevision, caseId: null, evaluation });
+  const proofHash = buildProofHash({ datasetId: null, sourceRevision, caseId: options.caseId ?? null, evaluation });
 
   return structuredClone({
     sourceDataPreserved: before === fingerprint(input.records),
