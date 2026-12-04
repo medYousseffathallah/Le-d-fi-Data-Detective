@@ -1,58 +1,48 @@
-# AGENTS.md: Musée des Réussites (Nuit de l'Info 2026)
+# AGENTS.md: P2P presence and soul-check library (Musée des Réussites)
 
-Static web museum of humanity's successes (2006–2046) plus a serverless P2P
-"Mur des Souvenirs" for the AXOPEN challenge. Svelte + TypeScript + Yjs + Trystero.
-Details live in `docs/`. Read the file named in each section before touching that area.
+Browser library used by the museum website (another repository). It provides the
+serverless P2P Mur des Souvenirs, peer-to-peer presence ("Compteur d'âmes"), and
+the Data Detective check of the presence count. TypeScript, Yjs, Trystero, Vite.
+The visitor-facing UI lives in the website, not here. The idea sheet and the
+owner's instructions outrank this file.
 
-## Non-negotiables
-1. Static hosting only. No application server, database, auth provider, or paid service.
-2. User content (memories, chat, presence) never passes through a server we control.
-   Public signaling/STUN is for peer discovery only.
+## Rules
+1. Static hosting only. No application server, database, auth provider, or paid service in this library.
+2. Memories, chat, and presence travel peer to peer. Public signaling/STUN is for peer discovery only.
+   One exception, by the team's decision: when the visitor clicks "Vérifier ce compteur",
+   `verifySouls` may send a pseudonymous snapshot to the Data Detective service.
+   Never automatic, never periodic, never anything else.
 3. All shared state is a Yjs CRDT, persisted locally in IndexedDB. Writes apply locally first.
-4. Every memory and chat message is signed. Verify before it reaches the UI; drop invalid ones.
+4. Every memory, chat message, and presence announcement is signed. Verify before it reaches the UI; drop invalid ones.
 5. User text is rendered as text, never `innerHTML`. Private keys never leave the device.
-6. The museum (rooms, content, accessibility) outranks P2P polish. Never starve it.
-7. If a task conflicts with this list, this list wins. Say so and stop.
+6. The snapshot sent to the service contains only `recordId`, `participantHash`, `value`, `gallery`,
+   re-labelled per snapshot (`sess-a`, `p1`). Never keys, text, or transport ids.
+7. The museum outranks P2P polish. Never starve it.
 
-## Commands (run exactly these)
+## Commands
 - Install: `pnpm install`
-- Dev: `pnpm dev`
-- Build: `pnpm build`
-- Typecheck: `pnpm typecheck`
-- Lint: `pnpm lint`
-- Unit tests: `pnpm test` (one file: `pnpm test -- tests/unit/fading.test.ts`)
-- E2E (two browsers, one room): `pnpm test:e2e`
+- Dev diagnostic screen (`/?p2p-test`): `pnpm dev`
+- Typecheck / lint / unit tests: `pnpm typecheck`, `pnpm lint`, `pnpm test`
+- Build app: `pnpm build`. Build the library: `pnpm build:lib`. Tarball for the website: `pnpm pack`
+- E2E: `pnpm test:e2e` (needs Playwright Chromium and public relays)
 - Before every commit: `pnpm typecheck && pnpm lint && pnpm test`
-- Before declaring a phase done: also `pnpm build`
 
-## Layout
-- `src/museum/`: rooms and exhibit data. No P2P imports.
-- `src/p2p/`: sync, identity, signing, presence, fading, moderation. No UI imports.
-- `src/routes/`, `src/components/`: the only place museum and p2p meet.
-- `docs/`: PLAN.md (phases), ARCHITECTURE.md, QUALITY.md, progress.md.
+## Layout (`src/p2p/`, public API in `index.ts`)
+- `room.ts`, `wall.ts`: sync room and the wall API (`openWall`).
+- `presence.ts`: `openPresence`, signed ephemeral announcements.
+- `souls.ts`: snapshot, local duplicate check, replay helper.
+- `detective.ts`: `verifySouls`, service call with 4 s timeout and local fallback.
+- `decision.ts`: the visitor's decision, stored on the device.
+- `identity.ts`, `signing.ts`, `canonical.ts`, `validation.ts`, `rate.ts`, `fading.ts`.
+- `src/routes/`, `src/components/`: dev diagnostic only. The website has the real UI.
 
 ## Conventions
 - TypeScript strict. No `any` without a one-line reason.
-- Logic in small pure functions with unit tests (fading, signing, validation).
-- Side effects live in `src/p2p/`. Components stay presentational.
+- Pure functions with unit tests; side effects stay in `src/p2p/`.
+- Tests use the in-memory transport in `tests/helpers/loopback.ts`.
 - Commits: `feat:`, `fix:`, `docs:`, `test:`, `chore:`; one logical change each.
-- New dependency needs a one-line reason in the commit message.
-- French content is proofread; no lorem ipsum; every image has alt text and a credit.
-
-## Workflow
-1. Read `docs/progress.md` and the current phase in `docs/PLAN.md`.
-2. For changes touching more than 3 files, state a short plan first.
-3. Work in small verified steps; run the relevant command after each.
-4. Stuck for 15 minutes: simplify, use the fallback, note the trade-off in `docs/progress.md`.
-5. End of session: update `docs/progress.md` (done, next, known issues).
-6. Feature freeze at hour 13 of the night. Only fixes after that.
+- Update `README.md` (network inventory, limits) and `docs/progress.md` when behavior changes.
+- Report only what was run. The service call and real WebRTC are not yet verified.
 
 ## Never
-- Add a backend, send user content to a third-party API, log keys or message content.
-- Use unlicensed images, fonts, or text.
-- Switch frameworks or rewrite the stack mid-night.
-- Edit `.env*` files or force-push.
-
-## Agents and commands available
-- Subagents in `.claude/agents/`: `p2p-engineer`, `museum-content`, `a11y-reviewer`, `e2e-tester`.
-- Commands in `.claude/commands/`: `/phase-check`, `/demo-check`, `/readme-audit`.
+- Log keys or message content. Edit `.env*`. Force-push.
