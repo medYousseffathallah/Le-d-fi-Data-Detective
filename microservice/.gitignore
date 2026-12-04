@@ -1,0 +1,11 @@
+node_modules/
+dist/
+dist-lib/
+*.tgz
+.svelte-kit/
+coverage/
+playwright-report/
+test-results/
+*.local
+.DS_Store
+Thumbs.db
