@@ -179,6 +179,7 @@ curl -s -X POST http://127.0.0.1:4000/api/v1/replay/custom \
 - **Guide de branchement dans une autre application** : [docs/GUIDE_BRANCHEMENT.md](docs/GUIDE_BRANCHEMENT.md)
 - **Recherche, idées UI & architecture Musée 2046** : [docs/RESEARCH_AND_IDEAS_MUSEE_2046.md](docs/RESEARCH_AND_IDEAS_MUSEE_2046.md)
 - **Intégration au projet national Musée 2046** : [docs/INTEGRATION_MUSEE_2046.md](docs/INTEGRATION_MUSEE_2046.md)
+- **Idée « Le Compteur d'âmes » (présence pair-à-pair contrôlée par Data Detective)** : [docs/IDEE_COMPTEUR_DAMES.md](docs/IDEE_COMPTEUR_DAMES.md)
 - **Architecture & contrat détaillé** : [docs/ARCHITECTURE_AND_CONTRACT.md](docs/ARCHITECTURE_AND_CONTRACT.md)
 
 | Étape | Capture |
