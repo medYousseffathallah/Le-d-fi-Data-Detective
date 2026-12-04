@@ -30,7 +30,7 @@ The museum is the primary experience. Visitors must be able to browse rooms and 
 ## 2. Binding technical and privacy rules
 
 1. **Static hosting only.** The deployed museum is static. Signaling and STUN may support peer discovery; they must not carry or store application content. Any TURN use must be disclosed as encrypted transport relay infrastructure if introduced.
-2. **User content stays peer-to-peer.** Memories, chat, presence, and shared Yjs updates never pass through a server controlled by the team. Public signaling/STUN services are for connection setup only.
+2. **User content stays peer-to-peer.** Memories, chat, presence, and shared Yjs updates never pass through a server controlled by the team. Public signaling/STUN services are for connection setup only. One exception, decided by the team: when a visitor clicks "Vérifier ce compteur", a pseudonymous presence snapshot (`recordId`, `participantHash`, `value`, `gallery`, relabelled per snapshot) may be sent to the Data Detective service. It is never automatic or periodic.
 3. **One shared-state model.** Shared state is a Yjs CRDT persisted locally in IndexedDB. Writes apply locally before network synchronization.
 4. **Authenticate records before display.** Every memory and chat message is signed. Verify signatures and validate size/schema before content reaches the UI; drop invalid records.
 5. **Keep private keys on device.** Generate and store identity material locally. Never transmit or log private keys.
@@ -85,7 +85,7 @@ Local user actions should update the local document immediately. Incoming replic
 - The signature covers canonicalized immutable fields, including ID, room ID, text, and creation time. Mutable restoration/freshness metadata must not be falsely presented as author-signed unless the protocol signs it.
 - Chat messages are signed and bounded; the architecture baseline caps retained chat history at 500 entries.
 - Define explicit schema, maximum encoded sizes, and per-key rate limits before accepting remote data.
-- Presence is ephemeral and is not durable Yjs history.
+- Presence is ephemeral and is not durable Yjs history. It uses its own signed Trystero room (`openPresence`); the local duplicate check is `checkSouls`, and the optional service check is `verifySouls`.
 - Fading hides old memories without deleting them. A visitor can restore a memory by updating its freshness metadata; freshness calculations clamp negative ages to zero to tolerate clock skew.
 - Moderation is best-effort and local (for example, mute/block). Explain that one visitor’s mute does not remove content for everyone.
 

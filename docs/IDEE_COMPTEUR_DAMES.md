@@ -1,7 +1,7 @@
 # Le Compteur d'âmes — présence pair-à-pair contrôlée par Data Detective
 
 > Fiche d'idée et plan d'implémentation pour le projet national **Musée des réussites de l'Humanité (2006–2046)** (`musee-2046`), combinant le défi **AXOPEN « Débranchez le serveur ! »** (pair-à-pair) et le défi **BGH « Data Detective »**.
-> Statut : **proposition**, non implémentée. Le contrôle s'appuie sur la règle `sum_deduplicate` déjà livrée dans ce dépôt. Les chiffres de l'exemple ont été recalculés avec le moteur (`replayCustom`) le 2026-12-04.
+> Statut : **bibliothèque implémentée** dans [`microservice/`](../microservice) (`openPresence`, `verifySouls`, décision locale), testée avec une réponse simulée du service uniquement. Reste à faire : panneau et en-tête du hall dans le site, extension de `/api/v1/reviews` (§7), test sur le vrai service et en WebRTC réel. Le contrôle s'appuie sur la règle `sum_deduplicate` déjà livrée dans ce dépôt. Les chiffres de l'exemple ont été recalculés avec le moteur (`replayCustom`) le 2026-12-04.
 
 ---
 

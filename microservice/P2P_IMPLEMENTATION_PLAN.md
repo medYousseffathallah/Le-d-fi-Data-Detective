@@ -1,5 +1,7 @@
 # P2P Implementation Plan
 
+> **Superseded.** The implementation uses Trystero (Nostr signaling), Yjs, and IndexedDB, not PeerJS. See `../README.md`, `docs/PLAN2.md`, and `docs/progress.md`. This document is kept as background.
+
 **La Nuit de l'Info 2026 — AXOPEN: Débranchez le serveur!**  
 **Document:** Technical specification · integration contract · team coordination · jury evidence  
 **Version:** 1.0 (proposed implementation baseline) | **Date:** 3 December 2026  

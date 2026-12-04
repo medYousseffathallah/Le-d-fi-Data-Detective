@@ -8,7 +8,8 @@ Contrôle de fiabilité des données, rejeu non destructif d'anomalies et traça
 > 1. Un **moteur de calcul pur et déterministe** ([packages/engine](packages/engine/src/index.js)), indépendant de toute route, UI ou base de données ;
 > 2. Un **microservice HTTP autonome** ([packages/service](packages/service/src/server.js)) démarrable séparément et réutilisable par n'importe quelle application via REST ou adaptateur ;
 > 3. Une **application de démonstration explicitement identifiée** ([packages/web](packages/web/server.js)) sur le thème du Musée 2006–2046 et un **widget embarquable** ([data-detective-widget.js](packages/web/public/widget/data-detective-widget.js)) ;
-> 4. Un [guide de branchement](docs/GUIDE_BRANCHEMENT.md) et un [guide jury](docs/GUIDE_JURY.md).
+> 4. Une **bibliothèque navigateur pair-à-pair** ([microservice/](microservice)) : présence des visiteurs (« Compteur d'âmes »), contrôle des doublons en local ou via ce service, décision conservée sur l'appareil. Voir [l'idée](docs/IDEE_COMPTEUR_DAMES.md) ;
+> 5. Un [guide de branchement](docs/GUIDE_BRANCHEMENT.md) et un [guide jury](docs/GUIDE_JURY.md).
 
 ---
 
